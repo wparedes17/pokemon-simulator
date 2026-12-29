@@ -458,10 +458,22 @@ A likely Choice Scarf is less certain: in the same replays, about a third of the
 | Previous version of the tool | 500 | 62.7% | 64.8% | +2.1 points (-2.1 to +6.3) |
 | **Both** | 1500 | 67.8% | **70.5%** | **+2.8 points (+0.4 to +5.1)** |
 
-Tested separately, neither the memory nor the second turn showed a clear gain: the improvement came from the combination. These opponents are programs, so expect a different win rate on the ladder.
+The next version added hazards after a KO, screens, uses left, healing by HP, learned bulk and longer 1v1 plans. It was compared with the version above on 5000 new battles, not used for tuning:
+
+| Opponent | Battles | Before | Now | Difference (95% interval) |
+|---|---|---|---|---|
+| Ranked-like | 2977 | 77.2% | 77.2% | 0.0 points (-1.5 to +1.5) |
+| Previous version of the tool | 1027 | 61.9% | 64.4% | +2.4 points (-0.3 to +5.2) |
+| First version of the tool | 996 | 67.9% | 72.1% | +4.2 points (+1.5 to +6.9) |
+| **All** | 5000 | 72.3% | **73.6%** | **+1.3 points (+0.1 to +2.5)** |
+
+So the gain is small, and it only shows against opponents that choose their moves carefully. The simulator cannot measure two of the changes: it reports the true HP after a KO, so the hazard fix makes no difference there, and its opponents always use common sets, so there is no unusual bulk to learn.
+
+In the first comparison, tested separately, neither the memory nor the second turn showed a clear gain: the improvement came from the combination. These opponents are programs, so expect a different win rate on the ladder.
 
 ## 12. Limits
 
+- A Pokémon that switches in and leaves again in the same turn (Golisopod's Emergency Exit) cannot be entered as one turn yet.
 - It looks two turns ahead. Longer plans, such as setting up twice or stalling, are only estimated through the 1v1.
 - The 1v1 knows healing and boosting, but not Substitute, Protect, or poison used as a plan.
 - It assumes they act like the average player in that situation, plus their habits in the match. It does not look for bluffs.
