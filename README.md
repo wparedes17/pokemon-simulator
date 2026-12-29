@@ -77,6 +77,9 @@ Every command has a Doubles version: add `doubles` after `champs`. Data lives in
 - **Speed** (`speed.py`): starts from the usage stats and is corrected by every turn order. After one order, it is right about who moves first 98% of the time in replays (90% before). Trick Room and Tailwind are followed too.
 - **Stronger players:** replays rated 1250 or more count four times in training.
 - **Memory** (`memory.py`, Singles): the model remembers the match: what each Pokémon did the last times it faced the same one of ours, the last actions of both sides and the moves we have shown. It expects them to bring in whoever resists our most obvious move.
+- **Healing, boosts and screens** (Singles): healing is predicted from the HP they have left. The tool sees when healing or boosting leads nowhere, counts how many uses each move has left, and halves damage behind Reflect, Light Screen and Aurora Veil. Correct screens on the page or with `screens opp none`.
+- **Real bulk** (`bulk.py`, Singles): the damage you type shows how bulky and strong each of theirs really is, and the next estimates follow.
+- **Entry hazards:** the damage is taken off as soon as somebody comes in, also after a KO, and the HP box is filled in with it.
 - **Haze and Encore:** Haze clears the stat changes of both sides. After our Encore, the tool expects the same move again; if it failed or ended, correct it on the page (or type `opp enc none`).
 
 - **Score** (`updater.py`): with both Master Ball scores, a win against a stronger player is worth more, and what strong players do counts more in training (4 instead of 3, or 6 if their score is at least yours). Wins in Great Ball or Ultra Ball are not taken as proof that the team is better. Everything works without it.
@@ -88,7 +91,7 @@ Every command has a Doubles version: add `doubles` after `champs`. Data lives in
 - `play` looks two turns ahead in Singles (one in Doubles) and then estimates the rest of the fight. In 1500 simulated battles it won 70.5%, against 67.8% for the version before; people are harder.
 
 ## Tests
-`tests/check_ui.py singles`, `tests/check_ui.py doubles`, `tests/check_ui.py hp`, `tests/check_effects.py`, `tests/check_items.py`, `tests/check_turns.py`, `tests/check_memory.py`, `tests/check_score.py` and `tests/check_updater.py` need nothing else. `tests/check_speed.py` measures the Speed predictions and needs the downloaded replays.
+`tests/check_ui.py singles`, `tests/check_ui.py doubles`, `tests/check_ui.py hp`, `tests/check_effects.py`, `tests/check_items.py`, `tests/check_turns.py`, `tests/check_memory.py`, `tests/check_plans.py`, `tests/check_score.py` and `tests/check_updater.py` need nothing else. `tests/check_speed.py` measures the Speed predictions and needs the downloaded replays.
 
 The others need Node, a built pokemon-showdown checkout and @smogon/calc: `tests/check_damage.py`, `tests/make_jobs.py` + `tests/simulate.js`
 

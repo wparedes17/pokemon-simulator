@@ -73,13 +73,23 @@ $$
 
 The game rolls between 0.85 and 1. Decisions use the average, 0.925; the page shows the whole range. Abilities, items and stat stages change $BP$, $A$, $D$ or the last factor. The code rounds after each step, like the game.
 
-**The 1v1 score** $R(x, y)$ plays up to 12 turns in which both sides only attack. Each side uses the strongest move, or the one that wins the race if it can KO. It includes speed, priority, recoil, drain, Focus Sash, contact damage, poison, burn, Leftovers, weather, Trick Room and Choice locks.
+**Screens and learned bulk.** Reflect, Light Screen and Aurora Veil halve physical or special damage while they last (critical hits and Infiltrator ignore them). The last factor also holds what this match has taught about their real set (section 3).
+
+**The 1v1 score** $R(x, y)$ plays up to 12 turns. In the simple version $R_0$ both sides only attack. Each side uses the strongest move, or the one that wins the race if it can KO. It includes speed, priority, recoil, drain, Focus Sash, contact damage, poison, burn, Leftovers, weather, Trick Room and Choice locks.
 
 $$
 R(x,y) = \begin{cases} h_x - h_y & \text{if one of them faints} \\ \tfrac12 (h_x - h_y) & \text{if nobody does} \end{cases} \qquad R \in [-1, 1]
 $$
 
 $h_x$ and $h_y$ are the HP fractions left at the end. $R = 0.6$ means that we win and keep 60% of our HP.
+
+**Plans.** If a side has a healing move or a move that raises its own stats, the 1v1 is also played with that side using it whenever it pays: healing if it gives back more than the next hit takes, boosting if the next hits are weak. Each side takes the better of its two plans, which gives $R_1$. Decisions use both:
+
+$$
+R = 0.27\,R_0 + 0.73\,R_1
+$$
+
+This is how the tool sees that Iron Defense and Body Press beat our Swords Dance.
 
 ## 3. What we cannot see: sets and items
 
@@ -90,6 +100,14 @@ P(m \mid \text{seen}) = \frac{\lambda p_m}{1 - p_m + \lambda p_m}, \qquad \text{
 $$
 
 **Items.** Replays tell how often an item showed itself, and the usage stats fill in the part that stays hidden. During a match, Leftovers, Poison Heal, berries, Air Balloon and Knock Off update the item directly.
+
+**Real bulk and power** (`bulk.py`). Every clean hit gives a ratio $q$ = real damage / expected damage. The prior over the true ratio $f$ comes from the spreads and items people use, plus a wide part for sets nobody lists:
+
+$$
+P(f \mid q_1, q_2, \dots) \propto P(f) \prod_i \Big[ 0.93\,\mathcal{N}(\log q_i;\ \log f,\ 0.055) + 0.04\,\mathcal{N}(\log q_i;\ \log 1.5 f,\ 0.055) + \text{noise} \Big]
+$$
+
+0.055 is the random roll, and 1.5 a critical hit. Damage is then multiplied by the average of $f$. Hits with healing, berries, recoil, several strikes or sand are left out.
 
 **Complete sets** are the combinations of item, spread and four moves with the best score: the sum of their log-probabilities minus penalties for sets that make no sense, such as status moves with a Choice item.
 
@@ -144,6 +162,16 @@ $p_k$ is the probability from the tables, and $x$ holds:
 - the moves that both have shown, the HP, the threats, and how well their bench takes our most obvious move.
 
 $W$ is a multinomial logit fitted on the replays, with about 300 numbers. A network 40 times bigger was not better (error 0.785 against 0.787), so size is not what was missing.
+
+**Healing.** The chance to heal, $s$, is corrected by the HP that is left and by whether our next hit can KO:
+
+$$
+\text{logit}(s') = \text{logit}(s) + H \cdot z(\text{HP}, \text{threat})
+$$
+
+Without this, the tool expected Roost about as often at full HP as at half.
+
+**Moves that would change nothing** (a stat already at +6, Stealth Rock that is already there) keep 5% of their probability. A move whose uses have run out gets zero.
 
 **Which move**, given the class. Moves that are likely on the set and do more damage weigh more ($d_m$ damage, $h_{us}$ our HP):
 
@@ -223,7 +251,7 @@ flowchart TD
 Our action $a$ gets the average over their Speed groups $g$, their actions $o$ and the random branches:
 
 $$
-Q(a) = \sum_g w_g \sum_o P(o) \; \mathbb{E}\big[\, V(\text{position after } a, o, g) \,\big] - 0.3 \,[a \text{ is a switch}], \qquad a^* = \arg\max_a Q(a)
+Q(a) = \sum_g w_g \sum_o P(o) \; \mathbb{E}\big[\, V(\text{position after } a, o, g) \,\big] - 0.205 \,[a \text{ is a switch}], \qquad a^* = \arg\max_a Q(a)
 $$
 
 Speeds that are faster and slower than the same ones of ours would give the same turn, so they are grouped. At most three groups are simulated.
@@ -231,25 +259,25 @@ Speeds that are faster and slower than the same ones of ours would give the same
 **The second turn.** If both are still standing after the first turn, in the position $s'$:
 
 $$
-V_2(s') = \max_{a'} Q_1(s', a') - 0.1
+V_2(s') = \max_{a'} Q_1(s', a') - 0.14
 $$
 
-$Q_1$ is the same average, one turn ahead, with their actions predicted again from $s'$: what they did, their new HP, a Protect they just used. This is how the tool sees that attacking into Recover leads nowhere. The 0.1 corrects a bias: with one more turn, a position looks better than it is. If somebody fainted, $V$ is used directly.
+$Q_1$ is the same average, one turn ahead, with their actions predicted again from $s'$: what they did, their new HP, a Protect they just used. This is how the tool sees that attacking into Recover leads nowhere. The 0.14 corrects a bias: with one more turn, a position looks better than it is. If somebody fainted, $V$ is used directly.
 
-**Value of a position.** A Pokémon that is alive is worth 0.55, plus up to 0.21 for its HP:
-
-$$
-\text{mat}(h) = \begin{cases} 0 & h \le 0 \\ 0.55 + 0.21\,h & h > 0 \end{cases}
-$$
+**Value of a position.** A Pokémon that is alive is worth 0.763, plus up to 0.371 for its HP:
 
 $$
-V = \text{mat}(h_{us}) - \text{mat}(h_{opp}) + 0.27 \, R + T + \text{status} + \text{field}
+\text{mat}(h) = \begin{cases} 0 & h \le 0 \\ 0.763 + 0.371\,h & h > 0 \end{cases}
+$$
+
+$$
+V = \text{mat}(h_{us}) - \text{mat}(h_{opp}) + 0.237 \, R + T + \text{status} + \text{field}
 $$
 
 **Who is still needed.** $T$ compares everybody left on both sides ($A$ ours, $B$ theirs):
 
 $$
-T = 0.5 \, \underset{j \in B}{\text{mean}} \; \max_{i \in A} R(i,j) \;+\; 0.43 \, \underset{i \in A}{\text{mean}} \; \min_{j \in B} R(i,j)
+T = 0.487 \, \underset{j \in B}{\text{mean}} \; \max_{i \in A} R(i,j) \;+\; 0.45 \, \underset{i \in A}{\text{mean}} \; \min_{j \in B} R(i,j)
 $$
 
 The first part asks whether each of theirs still has an answer among ours. It makes the tool protect the only Pokémon that beats one of theirs.
@@ -261,8 +289,10 @@ The first part asks whether each of theirs still has an answer among ours. It ma
 | Poisoned | 0.1 against its side (in favour with Poison Heal) |
 | Stealth Rock | 0.13 per Pokémon left on the bench |
 | Each layer of Spikes or Toxic Spikes | 0.07 per Pokémon left on the bench |
-| Our move has no effect, or misses a target we knew was out of reach | -0.3, the same as a switch |
-| Sucker Punch fails because they did not attack | -0.15 |
+| Our move has no effect, or misses a target we knew was out of reach | -0.205, the same as a switch |
+| Sucker Punch fails because they did not attack | -0.164 |
+| A status move that changes nothing (healing at full HP, a stat at +6) | -0.13 |
+| Healing again after a heal that led nowhere, or boosting again after they answered with the opposite boost | -0.105 for each time in a row |
 
 - **We faint:** $R$ is that of the best Pokémon we can send in.
 - **They faint:** they send in their best answer, weighted by the chance that they brought it.
@@ -271,7 +301,7 @@ The first part asks whether each of theirs still has an answer among ours. It ma
 
 - **Haze** clears the stat stages of both sides. **Encore** locks them into their last move for the next turns.
 
-The weights of $V$ were fitted on 16668 positions from simulated battles, to predict who wins. The whole version was then confirmed on 1500 other battles (section 11).
+The weights of $V$ were first fitted on 16668 positions from simulated battles, and then tuned in two rounds of 8000 battles: each battle plays with slightly different weights, and those that win more are kept. Section 11 has the final comparison.
 
 ## 7. Two-turn moves
 
@@ -299,7 +329,7 @@ So the tool:
 3. In turn 1, already counts the hit that comes next. It compares staying with switching to each $z$ on our bench, where $\Delta\text{mat}$ is the change in value after the hit:
 
 $$
-V_{\text{next}} = \max\Big( \Delta\text{mat}_{\text{stay}} + 0.27\,R_{\text{stay}}, \;\; \max_z \big[ \Delta\text{mat}_z + 0.27\,R_z - 0.3 \big] \Big)
+V_{\text{next}} = \max\Big( \Delta\text{mat}_{\text{stay}} + 0.237\,R_{\text{stay}}, \;\; \max_z \big[ \Delta\text{mat}_z + 0.237\,R_z - 0.205 \big] \Big)
 $$
 
 - A few moves still hit: Earthquake against Dig (double damage), Surf against Dive (double), Thunder and Hurricane against Fly and Bounce. No Guard always hits.
@@ -311,7 +341,7 @@ $$
 There are 20 ways for each side to pick three out of six. For each pair of picks $(a, b)$, with $M_{ij} = R(i, j)$:
 
 $$
-P_{ab} = \tfrac12 \, \underset{j \in b}{\text{mean}} \; \max_{i \in a} M_{ij} + \tfrac12 \, \underset{i \in a}{\text{mean}} \; \min_{j \in b} M_{ij} + \sum_{i \in a} w_i - \sum_{j \in b} u_j
+P_{ab} = 0.486 \, \underset{j \in b}{\text{mean}} \; \max_{i \in a} M_{ij} + 0.514 \, \underset{i \in a}{\text{mean}} \; \min_{j \in b} M_{ij} + \sum_{i \in a} w_i - \sum_{j \in b} u_j
 $$
 
 The first part says how well we answer each of theirs, and the second how well each of ours resists their best answer. $w$ and $u$ come from your own results (section 9).
@@ -331,7 +361,7 @@ $$
 x_a \propto e^{\eta \sum_t (P y_t)_a}, \qquad y_b \propto e^{-\eta \sum_t (x_t^{\top} P)_b}
 $$
 
-The average of $x$ over 2000 rounds is close to the Nash equilibrium, a choice they cannot exploit even if they know it. The lead is the one of the three with the best average 1v1, plus 0.3 times its worst one.
+The average of $x$ over 2000 rounds is close to the Nash equilibrium, a choice they cannot exploit even if they know it. The lead is the one of the three with the best average 1v1, plus 0.325 times its worst one.
 
 **Building a team** (`build`) solves the same game against 250 sampled teams. It then searches for the six with the best average, with extra weight on the worst 20% of the teams.
 
@@ -404,7 +434,8 @@ What the memory of the match adds, on the same replays (here Protect is a class 
 | Prediction | With memory | Without | Gain (95% interval) |
 |---|---|---|---|
 | Attack, status, Protect or switch | 0.818 | 0.871 | 0.053 (0.042 to 0.067) |
-| Which switch | 1.174 | 1.257 | 0.083 (0.056 to 0.108) |
+| Which switch | 1.175 | 1.257 | 0.083 (0.056 to 0.108) |
+| Will it heal (Pokémon that can) | 0.358 | 0.427 | 0.069 (0.054 to 0.084) |
 
 Once we know that they use a move, the first guess is the exact move 59% of the time. Without memory, predicting **which Pokémon** they switch to was barely better than the baseline.
 
@@ -432,8 +463,9 @@ Tested separately, neither the memory nor the second turn showed a clear gain: t
 ## 12. Limits
 
 - It looks two turns ahead. Longer plans, such as setting up twice or stalling, are only estimated through the 1v1.
-- The 1v1 only trades attacks, so it undervalues walls, hazards and setup.
+- The 1v1 knows healing and boosting, but not Substitute, Protect, or poison used as a plan.
 - It assumes they act like the average player in that situation, plus their habits in the match. It does not look for bluffs.
 - The usage stats and replays come from Pokémon Showdown, not from the in-game ladder.
 - Random critical hits are not simulated.
+- Screens, uses left, healing by HP and learned bulk exist only in Singles.
 - If you do not say who moved first and it cannot be worked out, the Speed stays an estimate.
