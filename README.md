@@ -70,6 +70,7 @@ Every command has a Doubles version: add `doubles` after `champs`. Data lives in
 
 - **Side effects** (`effects.py`, Singles): chances to poison, burn, flinch or change stats; poison damage per turn, Poison Heal, hazards, weather, Protect, Substitute and Libero / Protean. Chances were checked against 6000 replays.
 - **Items:** what each Pokémon usually holds comes from the replays (`data/seen_items.json`, written by `train`) and the usage stats. During a match the tool notices Leftovers, Poison Heal, eaten Sitrus Berries, Knock Off and popped Air Balloons, and you can correct it under *Status, item*.
+- **Emergency Exit (Golisopod that has not Mega Evolved):** when a hit can take it to half HP, the turn form asks who came in after it, also in the turn it came in. Type the HP it left with and the HP of the newcomer. The advice counts that it leaves (Singles only). In the terminal: `Thunderbolt / switch Golisopod / 100 80 / opp in Heatran, opp out 38`. For Eject Button and Red Card, use "Left again" in the closed section.
 - **U-turn, Flip Turn, Volt Switch...:** if the pivot moves first, the other move hits the newcomer; if it moves second, it hits the one that leaves. Our own pivots come with who to bring in.
 - **Contact:** Rough Skin, Iron Barbs, Rocky Helmet, Aftermath, Static, Flame Body, Poison Point, Spiky Shield and similar. High Jump Kick costs half of our HP when it misses or is blocked.
 - **Choice items:** the tool knows we stay locked into a move, and a move that does nothing costs a turn, like a switch.
@@ -91,7 +92,7 @@ Every command has a Doubles version: add `doubles` after `champs`. Data lives in
 - `play` looks two turns ahead in Singles (one in Doubles) and then estimates the rest of the fight. In 1500 simulated battles it won 70.5%, against 67.8% for the version before; people are harder.
 
 ## Tests
-`tests/check_ui.py singles`, `tests/check_ui.py doubles`, `tests/check_ui.py hp`, `tests/check_effects.py`, `tests/check_items.py`, `tests/check_turns.py`, `tests/check_memory.py`, `tests/check_plans.py`, `tests/check_score.py` and `tests/check_updater.py` need nothing else. `tests/check_speed.py` measures the Speed predictions and needs the downloaded replays.
+`tests/check_ui.py singles`, `tests/check_ui.py doubles`, `tests/check_ui.py hp`, `tests/check_effects.py`, `tests/check_items.py`, `tests/check_turns.py`, `tests/check_memory.py`, `tests/check_plans.py`, `tests/check_exit.py`, `tests/check_score.py` and `tests/check_updater.py` need nothing else. `tests/check_speed.py` measures the Speed predictions and needs the downloaded replays.
 
 The others need Node, a built pokemon-showdown checkout and @smogon/calc: `tests/check_damage.py`, `tests/make_jobs.py` + `tests/simulate.js`
 

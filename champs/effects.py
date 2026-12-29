@@ -28,6 +28,7 @@ STATUS_MOVE = {"willowisp": "brn", "thunderwave": "par", "toxic": "tox", "spore"
 WEATHER_MOVE = {"sunnyday": "Sun", "raindance": "Rain", "sandstorm": "Sand", "snowscape": "Snow", "chillyreception": "Snow"}
 PROTECT = {"protect", "detect", "spikyshield", "kingsshield", "banefulbunker", "silktrap", "burningbulwark", "obstruct"}
 PIVOT = {k for k, m in MOVES.items() if m["selfSwitch"]}
+EXIT = {"Emergency Exit", "Wimp Out"}                                   # leaves when a hit takes it from above half HP to half or less
 SPIN = {"rapidspin", "mortalspin", "tidyup"}
 ROUGH = {"Rough Skin": 1 / 8, "Iron Barbs": 1 / 8}
 ORB = {"toxicorb": "tox", "flameorb": "brn"}

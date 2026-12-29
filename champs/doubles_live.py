@@ -16,6 +16,7 @@ ok             we did what the tool said (replaces both of our actions)
 moon           the start of a move name is enough
 >1 or >2       their target: our left or our right (optional, improves learning)
 sw primarina   switch         parting shot + sneasler    pivot: who came in after the move
+sw golisopod + heatran         it came in, was hit and left again (Emergency Exit)
 -              did not act, or the slot is empty
 HP             4 numbers in %, at the END of the turn: our left, our right, their left, their right. 0 = fainted or empty
 Extras, separated by commas:
@@ -95,7 +96,7 @@ class Session:
         if q: return None, (self.ours if side == 0 else self.theirs)(q[1])
         if not u or u.hp <= 0: raise ValueError(f"{'Our' if side == 0 else 'Their'} {'left' if sl == 0 else 'right'} slot is empty: use '-'")
         q = re.match(r"(?:sw|switch)[ :]+(.+)", t, re.I)
-        if q: p = (self.ours if side == 0 else self.theirs)(q[1]); return ("switch", p, None), None
+        if q: who = self.ours if side == 0 else self.theirs; p, _, piv = q[1].partition("+"); return ("switch", who(p.strip()), None), who(piv.strip()) if piv.strip() else None      # "sw golisopod + heatran": it came in, was hit and left again
         t, _, piv = t.partition("+"); mv, _, tg = t.partition(">"); mv = self._move(mv, n, side, u.mon); tg = tg.strip().lower()
         if tg and tg not in ("1", "2", "ally", "l", "r"): raise ValueError(f"Target must be >1 (left) or >2 (right), not '{tg}'")
         return ("move", mv, {"1": 0, "l": 0, "2": 1, "r": 1, "ally": 2}.get(tg)), ((self.ours if side == 0 else self.theirs)(piv) if piv.strip() else None)
