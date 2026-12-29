@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Champs battle</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<header>
+  <strong>Champs</strong>
+  <div class="seg" id="formats" role="group" aria-label="Format"></div>
+  <div class="seg" id="modes" role="group" aria-label="Mode"></div>
+  <span id="status" role="status"></span>
+</header>
+<div id="practice" hidden>Practice match: nothing here changes your real team or model.</div>
+<div id="error" role="alert" hidden></div>
+<main id="app"></main>
+<datalist id="species"></datalist>
+<datalist id="moves"></datalist><datalist id="items"></datalist>
+<noscript>This page needs JavaScript.</noscript>
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>

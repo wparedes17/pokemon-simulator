@@ -1,0 +1,9 @@
+# conda env create -f environment.yml   (or, if it exists: conda env update -n pokemon -f environment.yml)
+name: pokemon
+channels:
+  - defaults
+dependencies:
+  - python=3.12
+  - pip
+  - pip:
+      - -r requirements.txt

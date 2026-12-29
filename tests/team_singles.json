@@ -1,0 +1,74 @@
+[
+ {
+  "name": "Meowscarada",
+  "item": "Focus Sash",
+  "ability": "Protean",
+  "moves": [
+   "Triple Axel",
+   "Flower Trick",
+   "Knock Off",
+   "U-turn"
+  ],
+  "spread": "Adamant:2/32/0/0/0/32"
+ },
+ {
+  "name": "Mimikyu",
+  "item": "Life Orb",
+  "ability": "Disguise",
+  "moves": [
+   "Play Rough",
+   "Shadow Sneak",
+   "Swords Dance",
+   "Shadow Claw"
+  ],
+  "spread": "Adamant:0/32/0/0/0/32"
+ },
+ {
+  "name": "Cinderace",
+  "item": "Choice Scarf",
+  "ability": "Libero",
+  "moves": [
+   "Pyro Ball",
+   "High Jump Kick",
+   "Gunk Shot",
+   "Sucker Punch"
+  ],
+  "spread": "Jolly:2/32/0/0/0/32"
+ },
+ {
+  "name": "Golisopod-Mega",
+  "item": "Golisopite",
+  "ability": "Tough Claws",
+  "moves": [
+   "Sucker Punch",
+   "Leech Life",
+   "Iron Head",
+   "Swords Dance"
+  ],
+  "spread": "Jolly:1/32/0/0/1/32"
+ },
+ {
+  "name": "Primarina",
+  "item": "Sitrus Berry",
+  "ability": "Torrent",
+  "moves": [
+   "Moonblast",
+   "Aqua Jet",
+   "Sparkling Aria",
+   "Encore"
+  ],
+  "spread": "Quiet:32/2/0/32/0/0"
+ },
+ {
+  "name": "Dragonite-Mega",
+  "item": "Dragoninite",
+  "ability": "Multiscale",
+  "moves": [
+   "Flamethrower",
+   "Thunderbolt",
+   "Draco Meteor",
+   "Haze"
+  ],
+  "spread": "Modest:1/0/1/32/0/32"
+ }
+]

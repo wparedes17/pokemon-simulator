@@ -1,0 +1,11 @@
+# personal data and trained models stay on this computer
+data/*
+!data/dex.json
+practice/
+logs/
+dryrun/
+# system
+.DS_Store
+__pycache__/
+*.pyc
+*.part
