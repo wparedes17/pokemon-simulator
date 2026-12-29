@@ -19,7 +19,7 @@ if DOUBLES:
     from ..doubles_live import Session
     from ..doubles_team import choose_four
 else: from ..live import Session, choose_three, decide, hits, send_in
-from ..effects import PIVOT, AWAY, enter_hazards
+from ..effects import PIVOT, AWAY, EXIT, enter_hazards
 from ..sets import item_odds
 
 SIZE, LEADS = (4, 2) if DOUBLES else (3, 1)
@@ -92,8 +92,8 @@ def sides():
     for n, h in S["me"].items(): me.append(dict(our_mon(n), hp=100 * h, st=S["st_me"].get(n, ""), b={k: b for k, b in S["b_me"].items() if b} if n == S["active"] else {}, mega=S["me_mega"] == n, type=S["ty_me"] if n == S["active"] else None, item=S["sets"][n].item))
     for n, x in S["foe"].items(): foe.append(dict(name=n, hp=100 * x["hp"], st=S["st_foe"].get(n, ""), b={k: b for k, b in S["b_foe"].items() if b} if n == S["foe_active"] else {}, mega=x["mega"] is True, type=S["ty_foe"] if n == S["foe_active"] else None, moves=their_moves(n, x["mega"], sorted(x["rev"])), rev=sorted(x["rev"]), can_mega=n in MEGA_OF, **item_info(S, n, x["mega"])))
     alive = lambda q, a: [m["name"] for m in q if m["hp"] > 0 and m["name"] != a]
-    return [dict(act=[S["active"]], mons=me, bench=alive(me, S["active"]), left=sum(m["hp"] > 0 for m in me), mega_used=S["me_mega"] is not None, entry=on_entry(0, alive(me, S["active"]))),
-            dict(act=[S["foe_active"]], mons=foe, bench=alive(foe, S["foe_active"]) + list(S["unseen"]), left=S["foe_left"], mega_used=S["foe_mega_used"], entry=on_entry(1, alive(foe, S["foe_active"]) + list(S["unseen"])))]
+    return [dict(act=[S["active"]], mons=me, bench=alive(me, S["active"]), left=sum(m["hp"] > 0 for m in me), mega_used=S["me_mega"] is not None, entry=on_entry(0, alive(me, None))),
+            dict(act=[S["foe_active"]], mons=foe, bench=alive(foe, S["foe_active"]) + list(S["unseen"]), left=S["foe_left"], mega_used=S["foe_mega_used"], entry=on_entry(1, alive(foe, None) + list(S["unseen"])))]
 
 def field():
     if not DOUBLES: S = ses.S; return dict(wx=S["wx"], wxt=S["wxt"], **{f"{k}_{o}": S[f"{k}_{s}"] for k in ("rocks", "spikes", "tspikes", "sub") for o, s in (("me", "me"), ("opp", "foe"))}, **{f"screens_{o}": max(S[f"scr_{s}"].values(), default=0) for o, s in (("me", "me"), ("opp", "foe"))}, tr=S["tr"], tw_me=S["tw_me"], tw_opp=S["tw_foe"], up_me=S["up_me"], up_opp=S["up_foe"], enc_opp=S["enc_foe"] and S["enc_foe"][0])
@@ -154,16 +154,17 @@ def turn_line(r):
             if kind == "move" and tid(what) not in MOVES: raise ValueError(f"Unknown move '{what}'")
             tg = a.get("target"); t = {"none": "-", "switch": f"{'sw' if DOUBLES else 'switch'} {what}", "move": what}[kind]
             if DOUBLES and kind == "move" and tg in (0, 1, 2): t += f">{'ally' if tg == 2 else tg + 1}"
-            if into and kind != "switch":
+            if into:                                                    # also after a switch: one that comes in can be hit and leave again
+                if kind == "switch" and into == what: raise ValueError(f"{into} came in and left: say who came in after it")
                 if DOUBLES: t += f" + {into}"
                 else:
-                    if into not in S[i]["bench"]: raise ValueError(f"{into} cannot come in")
+                    if into not in S[i]["bench"] and not (kind == "switch" and into == on): raise ValueError(f"{into} cannot come in")
                     ext.append(f"in {into}" if i == 0 else f"opp in {into}")
                     if a.get("out"):
                         try: ext.append(("" if i == 0 else "opp ") + f"out {read_hp(a['out']):g}")
-                        except ValueError as e: raise ValueError(f"{on}, when it left: {e}") from None
-                        if i == 0 and a["out"].get("max") not in (None, ""): maxhp[on] = float(a["out"]["max"])
-            acts.append(t); end = what if kind == "switch" else into or on
+                        except ValueError as e: raise ValueError(f"{what if kind == 'switch' else on}, when it left: {e}") from None
+                        if i == 0 and a["out"].get("max") not in (None, ""): maxhp[what if kind == "switch" else on] = float(a["out"]["max"])
+            acts.append(t); end = into or (what if kind == "switch" else on)
             try: h = read_hp(a.get("hp"))
             except ValueError as e: raise ValueError(f"{end}: {e}") from None
             if i == 0 and a["hp"].get("max") not in (None, ""): maxhp[end] = float(a["hp"]["max"])
@@ -215,7 +216,7 @@ def turn_line(r):
 # ---------------------------------------------------------------- requests
 def op_info(r):
     known = B._names(); names = sorted({plain(n) for n in known}) ; rest = sorted({s["name"] for s in SPECIES.values() if not s["mega"] and not s.get("battleOnly")} - set(names))
-    return dict(charges={m["name"]: k in AWAY for k, m in MOVES.items() if m["charge"]}, pivots=sorted(MOVES[m]["name"] for m in PIVOT), items=sorted(i["name"] for i in ITEMS.values() if not i["mega"]), species=names + rest, moves=sorted(m["name"] for m in MOVES.values()), team=[dict(name=plain(m.name) if DOUBLES else m.name, max=m.stats["hp"]) for m in load_team()])
+    return dict(charges={m["name"]: k in AWAY for k, m in MOVES.items() if m["charge"]}, pivots=sorted(MOVES[m]["name"] for m in PIVOT), exits=sorted(s["name"] for s in SPECIES.values() if EXIT & set((species(s["from"]) if s["mega"] else s)["abilities"])), items=sorted(i["name"] for i in ITEMS.values() if not i["mega"]), species=names + rest, moves=sorted(m["name"] for m in MOVES.values()), team=[dict(name=plain(m.name) if DOUBLES else m.name, max=m.stats["hp"]) for m in load_team()])
 
 def op_new(r):
     global ses, picks_hint
@@ -268,7 +269,11 @@ def op_replace(r):
     ns = [clean(x) for x in r.get("names") or []]
     if DOUBLES: ln = "in / " + " / ".join(ns); ok = len(ns) == len(s.need) and all(ns)
     else:
-        need = s.S["need"]; ok = len(ns) == sum(need) and all(ns); it = iter(ns); ln = "in / " + " / ".join(next(it, "-") if q else "-" for q in need)
+        need = s.S["need"]; ok = len(ns) == sum(need) and all(ns); it = iter(ns); ln = "in / " + " / ".join(next(it, "-") if q else "-" for q in need); ext = []; it = iter(r.get("then") or [])
+        for k, q in enumerate(need):                                    # it left at once: Stealth Rock took it to half HP
+            t = clean(next(it, "")) if q else ""
+            if t: ext.append(("opp in " if k else "in ") + t)
+        if ext: ln += " / " + ", ".join(ext)
     if not ok: raise ValueError("Say who comes in")
     s.say(ln); return state()
 

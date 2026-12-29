@@ -303,6 +303,8 @@ The first part asks whether each of theirs still has an answer among ours. It ma
 
 The weights of $V$ were first fitted on 16668 positions from simulated battles, and then tuned in two rounds of 8000 battles: each battle plays with slightly different weights, and those that win more are kept. Section 11 has the final comparison.
 
+**Emergency Exit.** A Golisopod that has not Mega Evolved leaves when a hit takes it from above half HP to half or less. In the look-ahead, that hit ends with somebody else in front of us: the likely newcomers for them, weighted by $P(\text{switch to } n)$, and the best one for us. If it leaves before moving, it does not move. The damage uses its normal form, which is less bulky than the Mega.
+
 ## 7. Two-turn moves
 
 Dig, Fly, Bounce, Dive and Phantom Force make the user impossible to hit from the moment it disappears until it attacks.
@@ -473,7 +475,7 @@ In the first comparison, tested separately, neither the memory nor the second tu
 
 ## 12. Limits
 
-- A Pokémon that switches in and leaves again in the same turn (Golisopod's Emergency Exit) cannot be entered as one turn yet.
+- Emergency Exit is part of the look-ahead in Singles only when a direct hit triggers it, not for poison, recoil or entry hazards. In Doubles you can enter it, but the advice does not expect it.
 - It looks two turns ahead. Longer plans, such as setting up twice or stalling, are only estimated through the 1v1.
 - The 1v1 knows healing and boosting, but not Substitute, Protect, or poison used as a plan.
 - It assumes they act like the average player in that situation, plus their habits in the match. It does not look for bluffs.

@@ -58,14 +58,15 @@ const slotName = i => fmt === "doubles" ? (i ? "Right" : "Left") : "";
 function blank(side, name) { return { name, kind: null, what: "", target: null, mega: false, into: "", out: null, item: null, st: null, boosts: {}, hp: {}, points: side === 0 }; }
 function newForm(s) { return { ours: s.sides[0].act.map(n => blank(0, n)), theirs: s.sides[1].act.map(n => blank(1, n)), field: {}, first: null }; }
 const halfway = side => fmt !== "doubles" && st.field ? st.field[side ? "up_opp" : "up_me"] : null;       // the two-turn move it is in the middle of
-const endOf = a => a.kind === "switch" ? a.what || a.name : a.into || a.name;       // who is there at the end of the turn
+const first = a => a.kind === "switch" ? a.what || a.name : a.name;       // who was hit this turn
+const endOf = a => a.into || first(a);       // who is there at the end of the turn
 
 function hpOf(side, a) {
   /* HP box of whoever stands there at the end; each Pokemon keeps its own box */
   const n = endOf(a);
   if (!a.hp[n]) {
     const e = st.sides[side].entry, m = { ...(mon(side, n) || { hp: 100 }) };
-    if (n !== a.name && e && n in e) m.hp = e[n];          // Stealth Rock and Spikes hit whoever comes in
+    if ((n !== a.name || a.kind === "switch" && a.into) && e && n in e) m.hp = e[n];          // Stealth Rock and Spikes hit whoever comes in
     const max = m.max || (info.team.find(t => t.name === n) || {}).max || "";
     a.hp[n] = { max, cur: max ? Math.round(m.hp * max / 100) : "", pct: Math.round(m.hp * 10) / 10, touched: false };
   }
@@ -81,25 +82,27 @@ function preview(a, o) {
 function copyAdvice() {
   st.advice.best.forEach((b, i) => {
     const a = form.ours[i];
-    if (b && a.name) Object.assign(a, { kind: b.kind, what: b.what, target: b.target, mega: !!b.mega, into: b.into || "" });
+    if (b && a.name) Object.assign(a, { kind: b.kind, what: b.what, target: b.target, mega: !!b.mega, into: b.into || "", out: null, was: b.kind === "switch" ? "s" + b.what : "m" });
   });
   if (st.advice.best.some(b => b && b.mega)) form.ours.forEach((a, i) => { if (!(st.advice.best[i] || {}).mega) a.mega = false; });
   render();
 }
 const isPivot = a => a.kind === "move" && info.pivots.includes(a.what);
-const leaves = a => fmt !== "doubles" && a.into && a.kind !== "switch";          // the first Pokemon left in the middle of the turn
+const leaves = a => fmt !== "doubles" && a.into;          // somebody left in the middle of the turn
+const canExit = (side, a) => { const n = first(a), m = mon(side, n) || {}; return info.exits.includes(n) && !m.mega && !a.mega && !(m.hp <= 50); };       // Emergency Exit, until it Mega Evolves
 function outOf(side, a) {
   /* HP the first Pokemon had when it left; starts at what it had before the turn */
-  if (!a.out) { const m = mon(side, a.name); a.out = { max: m.max || "", cur: m.max ? Math.round(m.hp * m.max / 100) : "", pct: Math.round(m.hp * 10) / 10, touched: false }; }
+  if (!a.out) { const n = first(a), e = st.sides[side].entry, m = { hp: 100, max: (info.team.find(t => t.name === n) || {}).max, ...mon(side, n) }; if (a.kind === "switch" && e && n in e) m.hp = e[n];
+    a.out = { max: m.max || "", cur: m.max ? Math.round(m.hp * m.max / 100) : "", pct: Math.round(m.hp * 10) / 10, touched: false }; }
   return a.out;
 }
 function hpRow(side, a, gone) {
   const o = gone ? outOf(side, a) : hpOf(side, a), out = h("strong", {}, preview(a, o)), unit = h("span", { class: "unit row" + (o.touched ? "" : " stale") });
   const upd = k => e => { o[k] = e.target.value; if (k !== "max") o.touched = true; out.textContent = preview(a, o); unit.classList.toggle("stale", !o.touched); };
-  const box = (k, label) => h("input", { class: "n", inputmode: "decimal", value: o[k], "aria-label": `${gone ? a.name : endOf(a)} ${label}`, oninput: upd(k), onfocus: e => e.target.select() });
+  const box = (k, label) => h("input", { class: "n", inputmode: "decimal", value: o[k], "aria-label": `${gone ? first(a) + (a.into ? " when it left" : "") : endOf(a)} ${label}`, oninput: upd(k), onfocus: e => e.target.select() });
   if (a.points) unit.append(box("cur", "HP left"), "/", box("max", "max HP"), out); else unit.append(box("pct", "HP percent"), "%");
-  return h("div", { class: "row" }, h("span", { class: "sub" }, gone ? "HP when it left" : "HP at end"), h("strong", {}, gone ? a.name : endOf(a)), unit,
-    gone ? h("span", { class: "dim" }, "unchanged if it was not hit") : [    btn("Fainted", () => { o.cur = 0; o.pct = 0; o.touched = true; render(); }), btn("Same HP", () => { delete a.hp[endOf(a)]; hpOf(side, a).touched = true; render(); })],
+  return h("div", { class: "row" }, h("span", { class: "sub" }, gone ? "HP when it left" : "HP at end"), h("strong", {}, gone ? first(a) : endOf(a)), unit,
+    gone ? h("span", { class: "dim" }, canExit(side, a) ? "type what the game showed when it left" : "unchanged if it was not hit") : [    btn("Fainted", () => { o.cur = 0; o.pct = 0; o.touched = true; render(); }), btn("Same HP", () => { delete a.hp[endOf(a)]; hpOf(side, a).touched = true; render(); })],
     btn(a.points ? "Use %" : "Use points", () => { a.points = !a.points; render(); }));
 }
 function itemRow(side, a, set) {
@@ -108,6 +111,7 @@ function itemRow(side, a, set) {
     h("input", { list: "items", placeholder: "Another item...", "aria-label": `Item of ${endOf(a)}`, value: odd ? a.item : "", onchange: e => { a.item = e.target.value.trim() || null; render(); } }));
 }
 function slotForm(side, a, i) {
+  const act_ = a.kind === "switch" ? "s" + a.what : "m"; if (a.was && a.was !== act_) { a.into = ""; a.out = null; } a.was = act_;       // who left is no longer the same
   const S = st.sides[side], ups = form[side ? "theirs" : "ours"], m = mon(side, a.name), other = ups[1 - i];
   const set = o => () => { Object.assign(a, o); render(); };
   const foes = st.sides[1 - side].act, taken = other && (other.kind === "switch" ? other.what : other.into);
@@ -122,16 +126,19 @@ function slotForm(side, a, i) {
   if (bench.length) rows.push(h("div", { class: "row" }, h("span", { class: "sub" }, "Switch to"), bench.map(n => pick(n, a.kind === "switch" && a.what === n, set({ kind: "switch", what: n, target: null, mega: false, into: "" })))));
   rows.push(h("div", { class: "row" }, h("span", { class: "sub" }, "Or"), pick("Did not act", a.kind === "none", set({ kind: "none", what: "", target: null })),
     m.can_mega && !m.mega && !S.mega_used && a.kind !== "switch" && pick(side ? "They Mega Evolved" : "We Mega Evolved", a.mega, () => { const v = !a.mega; ups.forEach(x => { x.mega = false; }); a.mega = v; render(); }, "mega")));
-  const cameIn = (label, hint) => h("div", { class: "row" }, h("span", { class: "sub" }, label), bench.map(n => pick(n, a.into === n, set({ into: n }))), pick("Nobody", !a.into, set({ into: "", out: null })), h("span", { class: "dim" }, hint)), quick = isPivot(a) && bench.length > 0;
+  const again = a.kind === "switch" ? [...bench.filter(n => n !== a.what), ...(a.name !== taken && m.hp > 0 ? [a.name] : [])] : bench;
+  const cameIn = (label, hint) => h("div", { class: "row" }, h("span", { class: "sub" }, label), again.map(n => pick(n, a.into === n, set({ into: n }))), pick("Nobody", !a.into, set({ into: "", out: null })), h("span", { class: "dim" }, hint)), quick = isPivot(a) && bench.length > 0;
   if (quick) rows.push(h("div", { class: "pivot" }, cameIn(`After ${a.what}`, "who came in?")));
+  const exit = !quick && a.kind && canExit(side, a) && again.length > 0;
+  if (exit) rows.push(h("div", { class: "pivot" }, cameIn("Emergency Exit", `did ${first(a)} leave at half HP? who came in?`)));
   const two = !dbl && a.kind === "move" && info.charges && a.what in info.charges;
   if (two) rows.push(h("div", { class: "pivot dim" }, halfway(side) === a.what ? `Turn 2 of 2: ${a.what} hits now. Type the HP after the hit.`
     : `Turn 1 of 2: ${info.charges[a.what] ? `${a.name} disappears and does no damage yet` : `${a.name} is charging`}. Save this turn as it is; the next turn fills in ${a.what} again.`));
   if (leaves(a)) rows.push(hpRow(side, a, true));
   rows.push(hpRow(side, a));
-  const extra = a.into && !quick || a.item !== null || a.st !== null || Object.values(a.boosts).some(Boolean);
+  const extra = a.into && !quick && !exit || a.item !== null || a.st !== null || Object.values(a.boosts).some(Boolean);
   rows.push(h("details", { open: a.open || !!extra, ontoggle: e => { a.open = e.target.open; } }, h("summary", { class: "dim" }, dbl ? "Status, stat changes, forced out" : "Status, item, stat changes, forced out"),
-    a.kind && a.kind !== "switch" && !quick && bench.length > 0 && cameIn("Came in", "after Roar, Eject Button..."),
+    a.kind && !quick && !exit && again.length > 0 && cameIn(a.kind === "switch" ? "Left again" : "Came in", a.kind === "switch" ? `if ${a.what} left in the same turn: who came in?` : "after Roar, Eject Button..."),
     !dbl && itemRow(side, a, set),
     h("div", { class: "row" }, h("span", { class: "sub" }, "Status"), [[null, "No change"], ["", "Healthy"], ["brn", "Burn"], ["par", "Paralysis"], ["psn", "Poison"], ["tox", "Bad poison (Toxic)"], ["slp", "Sleep"], ["frz", "Freeze"]].filter(([k]) => !dbl || k !== "tox").map(([k, t]) => pick(t, a.st === k, set({ st: k })))),
     h("div", { class: "row" }, h("span", { class: "sub" }, "Stats"), ["atk", "def", "spa", "spd", "spe"].map(k => h("span", { class: "seg" },
@@ -245,8 +252,11 @@ function replace() {
   const c = draft.rep = draft.rep || st.need.map(q => q.tip || "");
   return h("section", { class: "card" }, h("h2", {}, "Who comes in?"), st.need.map((q, i) => {
     const used = c.filter((x, k) => k !== i && st.need[k].side === q.side);
-    return h("div", { class: "slot " + (q.side ? "them" : "us") }, h("h3", {}, `${q.side ? "Theirs" : "Ours"} ${slotName(q.slot).toLowerCase()}`), h("div", { class: "row" }, st.sides[q.side].bench.filter(n => !used.includes(n)).map(n => pick(n + (n === q.tip ? " (suggested)" : ""), c[i] === n, () => { c[i] = n; render(); }))));
-  }), h("div", { class: "row" }, btn("Send in", () => act("replace", { names: c }), { class: "main", disabled: c.some(x => !x) })));
+    const E = st.sides[q.side], m = c[i] && (mon(q.side, c[i]) || { hp: 100 }), e = E.entry, t = draft.then = draft.then || [], left = c[i] && !m.mega && e && c[i] in e && info.exits.includes(c[i]) && m.hp > 50 && e[c[i]] <= 50 ? E.bench.filter(n => n !== c[i]) : [];
+    if (!left.includes(t[i])) t[i] = "";
+    return h("div", { class: "slot " + (q.side ? "them" : "us") }, h("h3", {}, `${q.side ? "Theirs" : "Ours"} ${slotName(q.slot).toLowerCase()}`), h("div", { class: "row" }, st.sides[q.side].bench.filter(n => !used.includes(n)).map(n => pick(n + (n === q.tip ? " (suggested)" : ""), c[i] === n, () => { c[i] = n; render(); }))),
+      left.length > 0 && h("div", { class: "row pivot" }, h("span", { class: "sub" }, "Emergency Exit"), left.map(n => pick(n, t[i] === n, () => { t[i] = n; render(); })), pick("Nobody", !t[i], () => { t[i] = ""; render(); }), h("span", { class: "dim" }, `the entry hazards take ${c[i]} to half HP: who came in after it?`)));
+  }), h("div", { class: "row" }, btn("Send in", () => act("replace", { names: c, then: draft.then }), { class: "main", disabled: c.some(x => !x) })));
 }
 function turn() {
   const all = [...form.ours, ...form.theirs].filter(a => a.name), left = all.filter(a => !a.kind || a.kind !== "none" && !a.what).map(a => a.name);

@@ -154,6 +154,7 @@ rm -r dryrun
 | Did not act, or empty slot | `-` |
 | Their Mega Evolution | add `/ mega1` or `/ mega2` |
 | Ours could Mega Evolve but did not | add `/ nomega1` or `/ nomega2` |
+| Comes in, is hit and leaves again (Emergency Exit) | `sw golisopod + heatran` as the action |
 | Forced out before it could act | `- + primarina` |
 | Status | add `/ opp1 brn` or `/ me2 par` (`ok` = cured) |
 | A stat change that the tool does not show | add `/ opp2 atk+2` |

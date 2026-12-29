@@ -181,6 +181,7 @@ rm -r dryrun
 | Several extras | separate with commas: `/ opp mega, opp brn` |
 | Our U-turn | `U-turn / Earthquake / 70 80 / in Cinderace, out 100` (70 = Cinderace now, 100 = the one that left) |
 | Their U-turn | `Moonblast / U-turn / 70 100 / opp in Heatran, opp out 45` (100 = Heatran now, 45 = the one that left) |
+| Their Golisopod comes in, is hit and leaves again (Emergency Exit) | `Thunderbolt / switch Golisopod / 100 80 / opp in Heatran, opp out 38` |
 | Their item shows, or an item is gone | add `/ opp item Leftovers`, `/ opp item none`, `/ me item none` |
 | Both fainted | `Mimikyu / Latios` (ours / theirs) |
 
