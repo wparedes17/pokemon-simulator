@@ -16,7 +16,7 @@ from .sets import stats, usage, infer_sets, load_pool
 PICKS = np.array(list(combinations(range(6), 3)))
 
 class Meta:
-    K = 3; PICKS = PICKS; W_POP, W_SYN = .02, .03
+    K = 3; MIX = .486; PICKS = PICKS; W_POP, W_SYN = .02, .03
     pair = staticmethod(duel)
     def __init__(self, top=60, n_teams=250, seed=0, facing=None, prior_teams=40, sets=2):
         self.rng = np.random.default_rng(seed)
@@ -136,7 +136,7 @@ class Meta:
             try: opp.append(infer_sets(_stat_name(n), 1)[0])
             except SystemExit as e: print(f"note: {e} Using a generic set."); opp.append(profile(n)[0])
         M = np.array([[self.pair(self.cands[i], o) for o in opp] for i in team]); n = len(self.PICKS)
-        P = np.array([[.5 * M[np.ix_(a, b)].max(0).mean() + .5 * M[np.ix_(a, b)].min(1).mean() for b in combinations(range(len(opp)), self.K)] for a in self.PICKS])
+        P = np.array([[self.MIX * M[np.ix_(a, b)].max(0).mean() + (1 - self.MIX) * M[np.ix_(a, b)].min(1).mean() for b in combinations(range(len(opp)), self.K)] for a in self.PICKS])
         if effects:                                           # learned from our own results
             P += np.array([sum(effects["w"].get(self.cands[team[i]].name, 0) for i in p) for p in self.PICKS])[:, None]
             P -= np.array([sum(effects["u"].get(o_.base, 0) for o_ in (opp[i] for i in b)) for b in combinations(range(len(opp)), self.K)])[None, :]

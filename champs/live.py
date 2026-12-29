@@ -42,7 +42,7 @@ def _foe(p, mv):
 
 # ---------------------------------------------------------------- decision
 import os
-W = dict(race=.27, switch=.3, ko=.55, hp=.21, best=.5, worst=.43, fail=.15, item=.05, deep=1., wide=4, near=.8, ahead=.1, plan=1., loop=.1, waste=.15, dull=.05, sets=1.)      # chosen on simulated battles, confirmed on others
+W = dict(race=.237, switch=.205, ko=.763, hp=.371, best=.487, worst=.45, fail=.164, item=.05, deep=1., wide=4, near=.8, ahead=.14, plan=.73, loop=.105, waste=.13, dull=.05, sets=1., lead=.325)      # chosen on simulated battles, confirmed on others
 W.update(json.loads(os.environ.get("CHAMPS_NEW_W") or os.environ.get("CHAMPS_W", "{}")))
 
 @lru_cache(maxsize=None)
@@ -456,7 +456,7 @@ def choose_three(team, opp, effects=None):
     """[(probability, [lead, second, third])] against the six in preview, with what our own results taught us"""
     M = Meta.__new__(Meta); M.cands = team; best, D = M.best_picks(list(range(6)), opp, effects); names = [m.name for m in team]; out = []
     for p, trio in best:
-        ix = [names.index(n) for n in trio]; ix.sort(key=lambda i: -(D[i].mean() + .3 * D[i].min())); out.append((p, [names[i] for i in ix]))
+        ix = [names.index(n) for n in trio]; ix.sort(key=lambda i: -(D[i].mean() + W["lead"] * D[i].min())); out.append((p, [names[i] for i in ix]))
     return out
 
 # ---------------------------------------------------------------- session
