@@ -1,5 +1,6 @@
 """Static game data (data/dex.json) and paths."""
 import json, os, re
+from functools import lru_cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -7,6 +8,7 @@ FORMAT = os.environ.get("CHAMPS_FORMAT", "singles")
 DATA = Path(os.environ.get("CHAMPS_DATA", ROOT / "data"))
 if FORMAT == "doubles": DATA = DATA / "doubles"       # each format keeps its own stats, team, model and matches
 
+@lru_cache(maxsize=100000)
 def tid(name):
     return re.sub("[^a-z0-9]", "", name.lower())
 

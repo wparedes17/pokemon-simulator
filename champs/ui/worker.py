@@ -9,9 +9,9 @@ from .hp import read as read_hp
 
 OUT, sys.stdout = sys.stdout, sys.stderr                 # library prints must not mix with the protocol
 
-from ..dex import DATA, FORMAT, ITEMS, MOVES, SPECIES, species, tid
+from ..dex import DATA, FORMAT, ITEMS, MOVES, SPECIES, effectiveness, species, tid
 from .. import battle_model as B
-from ..live import effects, foe_form, plain
+from ..live import effects, foe_form, foe_mon, plain
 from ..team_builder import load_team
 from .. import updater as U
 DOUBLES = FORMAT == "doubles"
@@ -19,7 +19,7 @@ if DOUBLES:
     from ..doubles_live import Session
     from ..doubles_team import choose_four
 else: from ..live import Session, choose_three, decide, hits, send_in
-from ..effects import PIVOT, AWAY
+from ..effects import PIVOT, AWAY, enter_hazards
 from ..sets import item_odds
 
 SIZE, LEADS = (4, 2) if DOUBLES else (3, 1)
@@ -64,6 +64,16 @@ def item_info(S, n, mega):
     now = S["it_foe"].get(n); m = ses._foe(S, n); odds = [i for i in item_odds(m.name) if tid(i) in ITEMS and not ITEMS[tid(i)]["mega"]][:5] if not m.mega else []
     return dict(item=m.item if now is None else now, item_seen=now is not None, items=odds)
 
+def on_entry(side, names):
+    """{Pokemon: HP % it would have after coming in now}, only where entry hazards cost something"""
+    S = ses.S; k = ("me", "foe")[side]; out = {}
+    if not S["rocks_" + k] and not S["spikes_" + k]: return out
+    for n in names:
+        m = S["sets"][n] if side == 0 else ses._foe(S, n) if n in S["foe"] else foe_mon(foe_form(n, None)); h = S["me"][n] if side == 0 else S["foe"].get(n, {"hp": 1.})["hp"]
+        z = max(.01, enter_hazards(m, h, "x", S["rocks_" + k], S["spikes_" + k], 0, effectiveness)[0])
+        if z < h: out[n] = 100 * z
+    return out
+
 def sides():
     """[ours, theirs]: who is active, everybody known, who may come in, whether a Mega Evolution is still possible"""
     if DOUBLES:
@@ -82,11 +92,11 @@ def sides():
     for n, h in S["me"].items(): me.append(dict(our_mon(n), hp=100 * h, st=S["st_me"].get(n, ""), b={k: b for k, b in S["b_me"].items() if b} if n == S["active"] else {}, mega=S["me_mega"] == n, type=S["ty_me"] if n == S["active"] else None, item=S["sets"][n].item))
     for n, x in S["foe"].items(): foe.append(dict(name=n, hp=100 * x["hp"], st=S["st_foe"].get(n, ""), b={k: b for k, b in S["b_foe"].items() if b} if n == S["foe_active"] else {}, mega=x["mega"] is True, type=S["ty_foe"] if n == S["foe_active"] else None, moves=their_moves(n, x["mega"], sorted(x["rev"])), rev=sorted(x["rev"]), can_mega=n in MEGA_OF, **item_info(S, n, x["mega"])))
     alive = lambda q, a: [m["name"] for m in q if m["hp"] > 0 and m["name"] != a]
-    return [dict(act=[S["active"]], mons=me, bench=alive(me, S["active"]), left=sum(m["hp"] > 0 for m in me), mega_used=S["me_mega"] is not None),
-            dict(act=[S["foe_active"]], mons=foe, bench=alive(foe, S["foe_active"]) + list(S["unseen"]), left=S["foe_left"], mega_used=S["foe_mega_used"])]
+    return [dict(act=[S["active"]], mons=me, bench=alive(me, S["active"]), left=sum(m["hp"] > 0 for m in me), mega_used=S["me_mega"] is not None, entry=on_entry(0, alive(me, S["active"]))),
+            dict(act=[S["foe_active"]], mons=foe, bench=alive(foe, S["foe_active"]) + list(S["unseen"]), left=S["foe_left"], mega_used=S["foe_mega_used"], entry=on_entry(1, alive(foe, S["foe_active"]) + list(S["unseen"])))]
 
 def field():
-    if not DOUBLES: S = ses.S; return dict(wx=S["wx"], wxt=S["wxt"], **{f"{k}_{o}": S[f"{k}_{s}"] for k in ("rocks", "spikes", "tspikes", "sub") for o, s in (("me", "me"), ("opp", "foe"))}, tr=S["tr"], tw_me=S["tw_me"], tw_opp=S["tw_foe"], up_me=S["up_me"], up_opp=S["up_foe"], enc_opp=S["enc_foe"] and S["enc_foe"][0])
+    if not DOUBLES: S = ses.S; return dict(wx=S["wx"], wxt=S["wxt"], **{f"{k}_{o}": S[f"{k}_{s}"] for k in ("rocks", "spikes", "tspikes", "sub") for o, s in (("me", "me"), ("opp", "foe"))}, **{f"screens_{o}": max(S[f"scr_{s}"].values(), default=0) for o, s in (("me", "me"), ("opp", "foe"))}, tr=S["tr"], tw_me=S["tw_me"], tw_opp=S["tw_foe"], up_me=S["up_me"], up_opp=S["up_foe"], enc_opp=S["enc_foe"] and S["enc_foe"][0])
     v = ses.v; return dict(wx=v["wx"], wxt=v["wxt"], ter=v["ter"], tert=v["tert"], tr=v["tr"], tw_me=v["s"][0]["tw"], tw_opp=v["s"][1]["tw"])
 
 def action(kind, what, target=None): return dict(kind=kind, what=plain(what) if DOUBLES and kind == "switch" else what, target=target)
@@ -197,6 +207,7 @@ def turn_line(r):
                 if n is not None:
                     if n not in range(top + 1): raise ValueError(f"{h}: 0 to {top} layers")
                     ext.append(f"{h} {k} {n}")
+            if f.get("screens_" + k) is not None: ext.append(f"screens {k} {'on' if f['screens_' + k] else 'none'}")
             if f.get("rocks_" + k) is not None: ext.append(f"rocks {k}" + ("" if f["rocks_" + k] else " gone"))
     ln = " / ".join(acts + [" ".join(f"{h:g}" for h in hps)]); ext = [e for e in ext if e]
     return ln + (" / " + ", ".join(ext) if ext else ""), maxhp

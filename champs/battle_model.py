@@ -197,12 +197,35 @@ def _bench(active, seen, preview, size, dead):
     return out
 
 # ---------------------------------------------------------------- the model
+HEAL = {k for k, m in MOVES.items() if m["cat"] == "Status" and m["heal"] and m["target"] in ("self", "allies", "adjacentAllyOrSelf")}
+
+def heal_x(ah, thr):
+    """HP left (five steps) and whether the next hit can KO it"""
+    b = 0 if ah >= 99.5 else 1 if ah >= 85 else 2 if ah >= 60 else 3 if ah >= 35 else 4; x = np.zeros(8); x[b] = 1; x[5] = thr == 1; x[6] = thr == 2; x[7] = thr == 2 and b >= 3; return x
+
+def heal_rows(m, F):
+    """[(x, log-odds the model gives to healing, did it heal, index)] for decisions where healing is possible"""
+    H, m.H, out = m.H, None, []
+    for j, f in enumerate(F):
+        bel = slot_belief(f["actor"], f["rev"])
+        if not any(tid(x) in HEAL and p > .1 for x, p in bel.items()): continue
+        q = m.predict(f["actor"], f["foe"], f["ah"], f["fh"], f["st"][3], f["rev"], f["frev"], f["bench"], None, f.get("last"), f["hist"], f["seen"], f["flast"], f["hps"], (f["dead"], f["odead"]))[0]
+        s = min(max(sum(v for (c, x), v in q.items() if c == "status" and tid(x) in HEAL), 1e-6), 1 - 1e-6); out.append((heal_x(f["ah"], f["st"][0]), np.log(s / (1 - s)), float(tid(f["what"]) in HEAL), j))
+    m.H = H; return out
+
+def fit_heal(rows, sd=1.):
+    """logistic correction on top of the model's own log-odds, by Newton's method"""
+    if len(rows) < 100: return None
+    X = np.array([r[0] for r in rows]); b = np.array([r[1] for r in rows]); y = np.array([r[2] for r in rows]); h = np.zeros(X.shape[1])
+    for _ in range(30): p = 1 / (1 + np.exp(-(b + X @ h))); d = np.linalg.solve((X * (p * (1 - p))[:, None]).T @ X + np.eye(len(h)) / sd ** 2, X.T @ (y - p) - h / sd ** 2); h = h + d
+    return h
 class BattleModel:
     def __init__(self):
         z = lambda: np.zeros(3)
         self.c = [z(), defaultdict(z), defaultdict(z), defaultdict(z)]
         self.mv = defaultdict(float); self.n = 0.0
         self.k = (10., 20., 20., 30.); self.beta, self.km, self.beta_s, self.rho = 3.0, 10.0, 1.0, 0.0; self.kh, self.kr = 1e9, 0.0
+        self.H = None                    # healing depends on how much HP is missing (fit_heal)
         self.W = self.ws = None          # memory of the match: class correction and who comes in (memory.py)
     @staticmethod
     def keys(st, sp): return ((), st[:3], st, (species(sp)["base"], st[0]))
@@ -259,6 +282,11 @@ class BattleModel:
             p = np.array([q[0], q[1] + q[2], q[3]])
         out = {(c, m): p[i] * q for i, c in enumerate(CATS[:2]) for m, q in mv.get(c, {}).items()}
         out.update({("switch", n): p[2] * q for n, q in self.switches(bench, foe, sit).items()})
+        if self.H is not None:
+            s = sum(v for (c, x), v in out.items() if c == "status" and tid(x) in HEAL)
+            if 1e-6 < s < 1 - 1e-6:
+                t = 1 / (1 + np.exp(-(np.log(s / (1 - s)) + heal_x(ah, st[0]) @ self.H))); out = {k: v * (t / s if k[0] == "status" and tid(k[1]) in HEAL else (1 - t) / (1 - s)) for k, v in out.items()}
+                p = np.array([sum(v for (c, _), v in out.items() if c == k) for k in CATS])
         return dict(sorted(out.items(), key=lambda z: -z[1])), dict(zip(CATS, zip(p, sd))), st
     def logloss(self, F):
         """mean log-loss: class, move given class, switch target given switch"""
@@ -424,6 +452,11 @@ def train(folder=None, verbose=True):
     (A1, C1), (A0, C0) = memory_loss(m, test), memory_loss(m, test, False); rep["memory"] = [mean(A1), mean(A0), mean(C1), mean(C0)]
     if verbose:
         for t, x, y in (("+ memory: class", A1, A0), ("+ memory: who comes in", C1, C0)): lo, hi = _gain(y, x, battle, rng); print(f"  {t:22s} model {mean(x):.3f}   without it {mean(y):.3f}   gain {mean(y) - mean(x):+.3f} (95%: {lo:+.3f} to {hi:+.3f})")
+    rows = heal_rows(m, test); half = [fit_heal([r for r in rows if battle[r[3]] % 2 != z]) for z in (0, 1)]      # on battles the model has not seen; tested on the other half of them
+    if half[0] is not None and half[1] is not None:
+        ll = lambda r, h: float(np.logaddexp(0, -(1 if r[2] else -1) * (r[1] + (r[0] @ h if h is not None else 0)))); Z1 = [(r[3], ll(r, half[battle[r[3]] % 2])) for r in rows]; Z0 = [(r[3], ll(r, None)) for r in rows]; rep["heal"] = [mean(Z1), mean(Z0)]
+        if verbose: lo, hi = _gain(Z0, Z1, battle, rng); print(f"  {'+ HP: does it heal':22s} model {mean(Z1):.3f}   without it {mean(Z0):.3f}   gain {mean(Z0) - mean(Z1):+.3f} (95%: {lo:+.3f} to {hi:+.3f})")
+    m.H = fit_heal(rows)
     for _, w, fs in B[b:]:
         for f in fs: m.add(f, w)
     teach(m, B)
@@ -432,14 +465,14 @@ def train(folder=None, verbose=True):
     L = learn_moves([p for *_, p in P])
     for f in obs:                                          # moves met in our own matches stay possible
         if f["cat"] != "switch": L.setdefault(species(f["actor"])["name"], {}).setdefault(f["what"], .15)
-    if m.W is not None: (DATA / "memory.json").write_text(json.dumps(dict(W=m.W.tolist(), ws=m.ws.tolist())), encoding="utf-8")
+    if m.W is not None: (DATA / "memory.json").write_text(json.dumps(dict(W=m.W.tolist(), ws=m.ws.tolist(), H=None if m.H is None else m.H.tolist())), encoding="utf-8")
     seen = upto(n); set_seen(seen); set_learned(L); save(m); (DATA / "seen_items.json").write_text(json.dumps(seen, ensure_ascii=False), encoding="utf-8")
     if verbose and obs: print(f"plus {len(obs)} turns from your own matches")
     return m, rep
 
 def save(m, path=None):
     d = dict(c0=m.c[0].tolist(), c=[[[list(k), v.tolist()] for k, v in t.items()] for t in m.c[1:]], mv=[[*k, v] for k, v in m.mv.items()],
-             n=m.n, W=None if m.W is None else m.W.tolist(), ws=None if m.ws is None else m.ws.tolist(), k=m.k, beta=m.beta, km=m.km, beta_s=m.beta_s, rho=m.rho, kh=m.kh, kr=m.kr, learned=LEARNED or {})
+             n=m.n, W=None if m.W is None else m.W.tolist(), ws=None if m.ws is None else m.ws.tolist(), H=None if m.H is None else m.H.tolist(), k=m.k, beta=m.beta, km=m.km, beta_s=m.beta_s, rho=m.rho, kh=m.kh, kr=m.kr, learned=LEARNED or {})
     (path or DATA / "battle_model.json").write_text(json.dumps(d), encoding="utf-8")
 
 def load(path=None):
@@ -453,6 +486,7 @@ def load(path=None):
     m.rho = d.get("rho", 0.0); m.kh, m.kr = d.get("kh", 1e9), d.get("kr", 0.0)
     if not d.get("W") and path is None and (DATA / "memory.json").exists(): d.update(json.loads((DATA / "memory.json").read_text(encoding="utf-8")))      # saved by a version that did not know the memory part
     if d.get("W") and np.shape(d["W"])[1] == 4: m.W, m.ws = np.array(d["W"]), np.array(d["ws"])
+    if d.get("H"): m.H = np.array(d["H"])
     return m
 
 # ---------------------------------------------------------------- what should we do?

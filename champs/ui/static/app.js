@@ -64,7 +64,9 @@ function hpOf(side, a) {
   /* HP box of whoever stands there at the end; each Pokemon keeps its own box */
   const n = endOf(a);
   if (!a.hp[n]) {
-    const m = mon(side, n) || { hp: 100 }, max = m.max || (info.team.find(t => t.name === n) || {}).max || "";
+    const e = st.sides[side].entry, m = { ...(mon(side, n) || { hp: 100 }) };
+    if (n !== a.name && e && n in e) m.hp = e[n];          // Stealth Rock and Spikes hit whoever comes in
+    const max = m.max || (info.team.find(t => t.name === n) || {}).max || "";
     a.hp[n] = { max, cur: max ? Math.round(m.hp * max / 100) : "", pct: Math.round(m.hp * 10) / 10, touched: false };
   }
   return a.hp[n];
@@ -142,7 +144,7 @@ function fieldForm() {
   const many = (label, k, opts) => h("div", { class: "row" }, h("span", { class: "sub" }, label), [[undefined, "Keep"], ...opts.map(o => [o, String(o)])].map(([v, t]) => pick(t, f[k] === v, () => { f[k] = v; render(); })));
   const F = st.field, body = fmt === "doubles"
     ? [many("Weather", "wx", ["Sun", "Rain", "Sand", "Snow", "None"]), many("Terrain", "ter", ["Grassy", "Psychic", "Electric", "Misty", "None"]), tri("Trick Room", "tr", F.tr), tri("Our Tailwind", "tw_me", F.tw_me), tri("Their Tailwind", "tw_opp", F.tw_opp)]
-    : [many("Weather", "wx", ["Sun", "Rain", "Sand", "Snow", "None"]), ...[["me", "our side"], ["opp", "their side"]].flatMap(([k, s]) => [tri(`Rocks, ${s}`, "rocks_" + k, F["rocks_" + k]), many(`Spikes, ${s} (now ${F["spikes_" + k]})`, "spikes_" + k, [0, 1, 2, 3]), many(`Toxic Spikes, ${s} (now ${F["tspikes_" + k]})`, "tspikes_" + k, [0, 1, 2]), tri(k === "me" ? "Our Substitute" : "Their Substitute", "sub_" + k, F["sub_" + k])]), tri("Trick Room", "tr", F.tr), tri("Our Tailwind", "tw_me", F.tw_me), tri("Their Tailwind", "tw_opp", F.tw_opp),
+    : [many("Weather", "wx", ["Sun", "Rain", "Sand", "Snow", "None"]), ...[["me", "our side"], ["opp", "their side"]].flatMap(([k, s]) => [tri(`Rocks, ${s}`, "rocks_" + k, F["rocks_" + k]), many(`Spikes, ${s} (now ${F["spikes_" + k]})`, "spikes_" + k, [0, 1, 2, 3]), many(`Toxic Spikes, ${s} (now ${F["tspikes_" + k]})`, "tspikes_" + k, [0, 1, 2]), tri(k === "me" ? "Our Substitute" : "Their Substitute", "sub_" + k, F["sub_" + k]), tri(`Screens, ${s} (Reflect, Light Screen, Aurora Veil)`, "screens_" + k, F["screens_" + k])]), tri("Trick Room", "tr", F.tr), tri("Our Tailwind", "tw_me", F.tw_me), tri("Their Tailwind", "tw_opp", F.tw_opp),
       ...(F.enc_opp ? [h("div", { class: "row" }, h("span", { class: "sub" }, `Encore: locked into ${F.enc_opp}`), pick("Still locked", f.enc_opp !== false, () => { delete f.enc_opp; render(); }), pick("Not locked", f.enc_opp === false, () => { f.enc_opp = false; render(); }))] : []),
       ...["me", "opp"].filter(k => F["up_" + k]).map(k => h("div", { class: "row" }, h("span", { class: "sub" }, `${k === "me" ? "Our" : "Their"} ${F["up_" + k]}`), pick("Still going", f["up_" + k] !== false, () => { delete f["up_" + k]; render(); }), pick("Already over", f["up_" + k] === false, () => { f["up_" + k] = false; render(); })))];
   return h("details", { class: "card", open: form.fieldOpen, ontoggle: e => { form.fieldOpen = e.target.open; } }, h("summary", {}, "Correct the field (only if the tool is wrong)"), body);
@@ -174,7 +176,7 @@ function team(side) {
     hidden > 0 && h("p", { class: "dim" }, `${hidden} not seen yet`));
 }
 function fieldText() {
-  const F = st.field, x = fmt === "doubles" ? [F.wx && `${F.wx} (${F.wxt})`, F.ter && `${F.ter} Terrain (${F.tert})`, F.tr && `Trick Room (${F.tr})`, F.tw_me && `our Tailwind (${F.tw_me})`, F.tw_opp && `their Tailwind (${F.tw_opp})`] : [F.wx && `${F.wx} (${F.wxt} turns left)`, ...["me", "opp"].flatMap(k => { const s = k === "me" ? "our side" : "their side"; return [F["rocks_" + k] && `Stealth Rock on ${s}`, F["spikes_" + k] && `Spikes x${F["spikes_" + k]} on ${s}`, F["tspikes_" + k] && `Toxic Spikes x${F["tspikes_" + k]} on ${s}`, F["sub_" + k] && (k === "me" ? "we have a Substitute" : "they have a Substitute"), F["up_" + k] && `${k === "me" ? "we are" : "they are"} in the middle of ${F["up_" + k]}`]; }), F.tr && `Trick Room (${F.tr})`, F.tw_me && `our Tailwind (${F.tw_me})`, F.tw_opp && `their Tailwind (${F.tw_opp})`];
+  const F = st.field, x = fmt === "doubles" ? [F.wx && `${F.wx} (${F.wxt})`, F.ter && `${F.ter} Terrain (${F.tert})`, F.tr && `Trick Room (${F.tr})`, F.tw_me && `our Tailwind (${F.tw_me})`, F.tw_opp && `their Tailwind (${F.tw_opp})`] : [F.wx && `${F.wx} (${F.wxt} turns left)`, ...["me", "opp"].flatMap(k => { const s = k === "me" ? "our side" : "their side"; return [F["rocks_" + k] && `Stealth Rock on ${s}`, F["spikes_" + k] && `Spikes x${F["spikes_" + k]} on ${s}`, F["tspikes_" + k] && `Toxic Spikes x${F["tspikes_" + k]} on ${s}`, F["sub_" + k] && (k === "me" ? "we have a Substitute" : "they have a Substitute"), F["screens_" + k] && `screens on ${s} (${F["screens_" + k]} turns left)`, F["up_" + k] && `${k === "me" ? "we are" : "they are"} in the middle of ${F["up_" + k]}`]; }), F.tr && `Trick Room (${F.tr})`, F.tw_me && `our Tailwind (${F.tw_me})`, F.tw_opp && `their Tailwind (${F.tw_opp})`];
   const t = x.filter(Boolean); return t.length ? h("div", { class: "dim" }, "Field: " + t.join(", ")) : null;
 }
 function adviceCard() {

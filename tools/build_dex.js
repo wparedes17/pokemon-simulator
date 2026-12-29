@@ -23,8 +23,10 @@ for (const m of dex.moves.all()) {
     heal: fnum(m.heal), boosts: fnum(m.boosts), selfBoost: fnum((m.self && m.self.boosts) || (m.selfBoost && m.selfBoost.boosts)), damage: fnum(m.damage),
     offStat: fnum(m.overrideOffensiveStat), defStat: fnum(m.overrideDefensiveStat), offFrom: fnum(m.overrideOffensivePokemon),
     secondary: !!(m.secondaries && m.secondaries.length), selfdestruct: !!m.selfdestruct, selfSwitch: !!m.selfSwitch,
-    willCrit: !!m.willCrit, crash: !!m.hasCrashDamage, charge: !!m.flags.charge, recharge: !!m.flags.recharge};
+    willCrit: !!m.willCrit, crash: !!m.hasCrashDamage, charge: !!m.flags.charge, recharge: !!m.flags.recharge, pp: m.noPPBoosts ? m.pp : (m.pp / 5 + 1) * 4};
 }
+for (const k of ['synthesis', 'moonlight', 'morningsun']) out.moves[k].heal = [1, 2];   // scripts in Showdown; the weather part is in engine.heals
+out.moves.rest.heal = [1, 1];
 out.moves.partingshot.boosts = {atk: -1, spa: -1};   // coded as a script in Showdown
 for (const i of dex.items.all()) {
   if (i.isNonstandard) continue;

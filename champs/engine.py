@@ -50,6 +50,11 @@ def move_type(att, m, weather=None):
     if m["name"] == "Weather Ball" and weather: return {"Sun": "Fire", "Rain": "Water", "Sand": "Rock", "Snow": "Ice"}[weather]
     return m["type"]
 
+# besides stages, `boosts` may hold: rf / ls = turns of Reflect / Light Screen left (Aurora Veil: both); bp / bs = how much more (or less, in %)
+# physical / special damage it takes than the set we assume, op / os = the same for the damage it does (learned in the match, see bulk.py)
+LASTING = ("rf", "ls", "bp", "bs", "op", "os"); BREAKS = {"brickbreak", "psychicfangs", "ragingbull"}
+SCREEN = {"reflect": ("rf",), "lightscreen": ("ls",), "auroraveil": ("rf", "ls")}
+
 def damage(att, dfn, move, weather=None, att_hp=1.0, def_hp=1.0, burned=False, roll=0.925, boosts=None):
     """HP removed by one use that hits (accuracy not included). boosts = {'atk':+1,...} attacker, {'def':-1} defender."""
     m = MOVES.get(tid(move))
@@ -149,6 +154,8 @@ def damage(att, dfn, move, weather=None, att_hp=1.0, def_hp=1.0, burned=False, r
     if it == "expertbelt" and eff > 1: f *= 1.2
     if it == "lifeorb" and A != "Magic Guard": f *= 1.3
     if ITEMS.get(dit, {}).get("resist") == ty and (eff > 1 or ty == "Normal"): f *= .5
+    if b.get("d_rf" if phys else "d_ls") and not m["willCrit"] and A != "Infiltrator" and tid(n) not in BREAKS: f *= .5
+    f *= (1 + b.get("d_bp" if phys else "d_bs", 0) / 100) * (1 + b.get("op" if phys else "os", 0) / 100)
     dmg = max(1, _r(dmg * f)); h = m["multihit"]
     if n == "Triple Axel": dmg *= 6      # 20 + 40 + 60
     elif h: dmg *= h if isinstance(h, int) else (5 if A == "Skill Link" else 3.1)
@@ -197,9 +204,41 @@ def move_table(att, dfn, weather=None, att_hp=1.0, def_hp=1.0, **kw):
         out.append((mv, d / dfn.stats["hp"], priority(att, m, att_hp)))
     return out
 
+def heals(m, weather=None):
+    """share of its HP that a status move gives back"""
+    if not m["heal"] or m["cat"] != "Status": return 0.
+    if weather and tid(m["name"]) in ("synthesis", "moonlight", "morningsun"): return 2 / 3 if weather == "Sun" else 1 / 4
+    return m["heal"][0] / m["heal"][1]
+
 @lru_cache(maxsize=None)
-def duel(x, y, hx=1.0, hy=1.0, bx=(), by=(), sx="", sy="", fresh=True, wx="auto", wt=99, nx=0, ny=0, lx=None, tr=0):
-    """1v1, both attacking. Returns [-1,1]: >0 x wins, size = HP fraction the winner keeps.
+def _prep(x):
+    """(healing moves, moves that raise its own stats) of a Pokemon that is free to use them"""
+    if tid(x.item or "").startswith("choice") or tid(x.item or "") == "assaultvest": return (), ()
+    ms = [MOVES[tid(q)] for q in x.moves if tid(q) in MOVES]; ms = [m for m in ms if m["cat"] == "Status" and m["target"] in ("self", "allies", "adjacentAllyOrSelf")]
+    return tuple(m for m in ms if m["heal"] and tid(m["name"]) != "rest"), tuple(m for m in ms if m["boosts"] and x.ability != "Contrary")
+
+def _prepare(x, y, hp, foe_hp, own, his, b, w):
+    """the healing or boosting move x would rather use than its best attack `own`, or None. own, his: (move, expected damage, priority)"""
+    H, U = _prep(x); inc = his[1]
+    if own[1] >= foe_hp: return None
+    for m in H:
+        q = heals(m, w)
+        if inc < .95 * q and hp <= 1.05 - q and (hp <= .5 or hp <= 2 * inc): return m
+    if own[1] * 2 >= foe_hp or inc >= hp / 3: return None
+    atk = {MOVES[tid(own[0])]["offStat"] or ("atk" if MOVES[tid(own[0])]["cat"] == "Physical" else "spa")} if own[0] else set()
+    atk |= {MOVES[tid(q)]["offStat"] for q in x.moves if tid(q) in MOVES and MOVES[tid(q)]["offStat"]}
+    if his[0]: z = MOVES[tid(his[0])]; atk.add(z["defStat"] or ("def" if z["cat"] == "Physical" else "spd"))
+    return next((m for m in U if any(v > 0 and k in atk and b.get(k, 0) < 6 for k, v in m["boosts"].items())), None)
+
+@lru_cache(maxsize=None)
+def fight(x, y, hx=1.0, hy=1.0, bx=(), by=(), sx="", sy="", fresh=True, wx="auto", wt=99, nx=0, ny=0, lx=None, tr=0):
+    """`duel`, but a side that can heal or raise its stats may do so when it pays: each side takes the better of the two plans"""
+    a = 0 if lx else bool(any(_prep(x))); b = bool(any(_prep(y))); R = [[duel(x, y, hx, hy, bx, by, sx, sy, fresh, wx, wt, nx, ny, lx, tr, i + 2 * j) for j in range(1 + b)] for i in range(1 + a)]
+    return .5 * (max(map(min, R)) + min(max(r[j] for r in R) for j in range(1 + b)))
+
+@lru_cache(maxsize=None)
+def duel(x, y, hx=1.0, hy=1.0, bx=(), by=(), sx="", sy="", fresh=True, wx="auto", wt=99, nx=0, ny=0, lx=None, tr=0, plan=0):
+    """1v1, both attacking (plan: 1 = x also heals and boosts, 2 = y does, 3 = both). Returns [-1,1]: >0 x wins, size = HP fraction the winner keeps.
     Mid-battle: hx/hy HP, bx/by stat stages as sorted tuples, sx/sy status ('brn', 'par', 'psn', 'tox'), fresh=False,
     wx/wt the weather and its turns left ('auto': whatever these two set), nx/ny turns already badly poisoned, lx the move a Choice item
     already locks x into, tr turns of Trick Room left."""
@@ -217,6 +256,9 @@ def duel(x, y, hx=1.0, hy=1.0, bx=(), by=(), sx="", sy="", fresh=True, wx="auto"
     locked = [lx, None]
     for turn in range(12):
         if turn >= wt: w = None
+        for b in boost:
+            for k in ("rf", "ls"):
+                if b.get(k) and turn >= b[k]: b[k] = 0
         choice = []
         for i in (0, 1):
             t = move_table(mons[i], mons[1 - i], w, hp[i], hp[1 - i], burned=burnt[i], boosts={**boost[i], **{"d_" + k: v for k, v in boost[1 - i].items()}})
@@ -226,12 +268,20 @@ def duel(x, y, hx=1.0, hy=1.0, bx=(), by=(), sx="", sy="", fresh=True, wx="auto"
             best = max(ko, key=lambda q: (q[2], q[1])) if ko else max(t, key=lambda q: q[1])
             choice.append(best)
             if tid(mons[i].item or "").startswith("choice"): locked[i] = best[0]
+        prep = [_prepare(mons[i], mons[1 - i], hp[i], hp[1 - i], choice[i], choice[1 - i], boost[i], w) if plan >> i & 1 else None for i in (0, 1)]
+        for i in (0, 1):
+            if prep[i]: choice[i] = (choice[i][0], 0., 0)
         v = [staged_speed(mons[i], w, boost[i], sts[i]) for i in (0, 1)]
         order = sorted((0, 1), key=lambda i: (-choice[i][2], v[i] if turn < tr else -v[i]))
         tie = choice[0][2] == choice[1][2] and v[0] == v[1]
         for i in order:
             j = 1 - i; mv, d, _p = choice[i]
-            if hp[i] <= 0 or mv is None: continue
+            if hp[i] <= 0: continue
+            if prep[i]:
+                hp[i] = min(1, hp[i] + heals(prep[i], w))
+                for s, v in (prep[i]["boosts"] or {}).items(): boost[i][s] = max(-6, min(6, boost[i].get(s, 0) + v))
+                continue
+            if mv is None: continue
             if mons[i].ability in LIBERO: mons[i] = retyped(mons[i], type_after(mons[i], mv, w))
             if disguise[j] and d > 0: disguise[j] = False; d = .125
             full = hp[j] >= 1
