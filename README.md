@@ -93,7 +93,7 @@ Every command has a Doubles version: add `doubles` after `champs`. Data lives in
 - Doubles does not use the Singles side effects yet: no secondary effects, growing Toxic damage, Poison Heal, Libero, item tracking, Choice-lock planning, learned Speed or two-turn moves.
 - The 1v1 engine only trades attacks. It undervalues hazards, stall and setup (for example Hippowdon and Toxapex). Use `--must` for those.
 - Showdown players are not the in-game ladder.
-- `play` looks two turns ahead in Singles (one in Doubles) and then estimates the rest of the fight. In 1500 simulated battles it won 70.5%, against 67.8% for the version before; people are harder.
+- `play` looks two turns ahead in Singles (one in Doubles) and then estimates the rest of the fight. In 5000 simulated battles version "2026-12-30 seen" won 72.6%, against 71.1% for the version before (difference +1.5, 95% range +0.4 to +2.6); people are harder.
 
 ## Tests
 `tests/check_ui.py singles`, `tests/check_ui.py doubles`, `tests/check_ui.py hp`, `tests/check_effects.py`, `tests/check_items.py`, `tests/check_turns.py`, `tests/check_memory.py`, `tests/check_plans.py`, `tests/check_exit.py`, `tests/check_seen.py`, `tests/check_score.py` and `tests/check_updater.py` need nothing else. `tests/check_speed.py` measures the Speed predictions and needs the downloaded replays.
