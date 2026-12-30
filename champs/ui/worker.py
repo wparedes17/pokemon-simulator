@@ -23,7 +23,7 @@ from ..effects import PIVOT, AWAY, EXIT, enter_hazards
 from ..sets import item_odds
 
 SIZE, LEADS = (4, 2) if DOUBLES else (3, 1)
-STATS = ("atk", "def", "spa", "spd", "spe"); STATUS = ("", "brn", "par", "psn", "tox", "slp", "frz")
+STATS = ("atk", "def", "spa", "spd", "spe"); STATUS = ("", "brn", "par", "psn", "tox", "slp", "frz", "ywn")
 MEGA_OF = {s["from"] for s in SPECIES.values() if s["mega"]}
 ses = None; picks_hint = None
 
@@ -185,6 +185,8 @@ def turn_line(r):
                 it = clean(a["item"])
                 if it and tid(it) not in ITEMS: raise ValueError(f"Unknown item '{it}'")
                 ext.append(f"{who} item {it or 'none'}")
+            for k, w in (("missed", "missed"), ("crit", "crit"), ("ate", "ate")):
+                if a.get(k) and not DOUBLES: ext.append(f"{who} {w}")
             for k, b in (a.get("boosts") or {}).items():
                 if k not in STATS or not isinstance(b, int) or not -6 <= b <= 6: raise ValueError("Stat changes go from -6 to +6")
                 if b and h > 0: ext.append(f"{who}{num} {k}{b:+d}")

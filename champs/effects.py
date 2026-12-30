@@ -64,6 +64,19 @@ def holding(m, item):
     if item is None or m.mega or tid(item) == tid(m.item or ""): return m
     x = _copy(m); x.item = item; return x
 
+@lru_cache(maxsize=None)
+def able(m, ability):
+    """the same Pokemon with the ability the match has shown; a Mega keeps its own. 'Disguise (busted)': used up"""
+    if not ability or m.ability == ability or m.mega: return m
+    x = _copy(m); x.ability = ability; return x
+BUSTED = "Disguise (busted)"
+def busted(m): return able(m, BUSTED) if m.ability == "Disguise" else m
+
+ASLEEP = ("slp", "frz")
+def awake(st, lost):
+    """chance that it acts this turn. lost: turns already lost to this sleep. Champions: asleep for one turn (1 in 3) or two"""
+    return (0., 1 / 3, 1.)[min(2, lost)] if st == "slp" else (.25, .25, 1.)[min(2, lost)] if st == "frz" else .875 if st == "par" else 1.
+
 def choice(m): return tid(m.item or "").startswith("choice")
 
 def end_turn(m, hp, st, n, weather):

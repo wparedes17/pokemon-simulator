@@ -18,12 +18,13 @@ from functools import lru_cache
 import numpy as np
 from .dex import DATA, MOVES, SPECIES, tid, species
 from .engine import Mon, damage, move_table, speed, duel, field_weather, priority, usable
-from .sets import stats, infer_sets, item_odds, set_seen
+from .sets import stats, infer_sets, item_odds, set_seen, set_hidden
 from .team_builder import _stat_name
-from . import memory as R
+from . import memory as R, sets as SETS
 import sys
 
 CATS = ("attack", "status", "switch")
+SOFT = R.soft
 ROOT_PRIOR = np.array([.62, .18, .20])        # hand-set starting guess, washed out by data
 GENERIC = {"Normal": "Body Slam", "Fire": "Flamethrower", "Water": "Surf", "Electric": "Thunderbolt", "Grass": "Energy Ball", "Ice": "Ice Beam",
            "Fighting": "Close Combat", "Poison": "Sludge Bomb", "Ground": "Earthquake", "Flying": "Air Slash", "Psychic": "Psychic", "Bug": "Bug Buzz",
@@ -219,12 +220,51 @@ def fit_heal(rows, sd=1.):
     X = np.array([r[0] for r in rows]); b = np.array([r[1] for r in rows]); y = np.array([r[2] for r in rows]); h = np.zeros(X.shape[1])
     for _ in range(30): p = 1 / (1 + np.exp(-(b + X @ h))); d = np.linalg.solve((X * (p * (1 - p))[:, None]).T @ X + np.eye(len(h)) / sd ** 2, X.T @ (y - p) - h / sd ** 2); h = h + d
     return h
+# what the tables miss about single attacks: they count how often a move is used, not what it would do right now
+SENSE = ("no damage", "no damage, seen", "first turn", "first turn, seen", "first turn missed") + tuple(f"priority {k} {t}" for k in ("KO", "hit") for t in ("safe", "hurt", "dying")) + ("KO safe", "KO hurt", "KO dying slower", "KO dying faster")
+def sense(m, dmg, fh, thr, faster, fresh, seen):
+    """features of the attack m (index in SENSE). dmg, fh: its damage and the HP of its target (fractions); thr: how hard the target can hit back;
+    fresh: the attacker has just come in; seen: the move was already shown"""
+    k = tid(m); x = np.zeros(len(SENSE)); t = ("safe", "hurt", "dying")[thr]
+    if k in ("fakeout", "firstimpression"):
+        if fresh: x[2] = 1; x[3] = seen
+        else: x[4] = 1
+        return x
+    if dmg is not None and dmg <= 0: x[0] = 1; x[1] = seen; return x
+    ko = (dmg or 0) >= fh
+    if MOVES[k]["pri"] > 0: x[SENSE.index(f"priority {'KO' if ko else 'hit'} {t}")] = 1
+    elif ko: x[SENSE.index(f"KO {t}" + ("" if thr < 2 else " faster" if faster else " slower"))] = 1
+    return x
+
+def sense_rows(m, F):
+    """[(features of its attacks, model's log-probabilities, index of the one used, index in F)] for decisions to attack with a choice"""
+    A, m.A, out = m.A, None, []
+    for j, f in enumerate(F):
+        if f["cat"] != "attack": continue
+        q = m.moves(f["actor"], f["foe"], f["ah"], f["fh"], f["rev"], None, f.get("last")).get("attack", {}); ms = list(q)
+        if f["what"] in q and len(ms) > 1: out.append((m.senses(ms, f["actor"], f["foe"], f["ah"], f["fh"], f["rev"], f.get("last"), f["st"]), np.log(np.maximum([q[x] for x in ms], 1e-9)), ms.index(f["what"]), j))
+    m.A = A; return out
+
+def fit_sense(rows, sd=1.5, steps=25):
+    """conditional logit on top of the model's own probabilities, by Newton's method"""
+    if len(rows) < 500: return None
+    n = max(len(r[0]) for r in rows); X = np.zeros((len(rows), n, len(SENSE))); b = np.full((len(rows), n), -1e9); y = np.array([r[2] for r in rows]); i = np.arange(len(rows)); w = np.zeros(len(SENSE))
+    for k, r in enumerate(rows): X[k, :len(r[0])] = r[0]; b[k, :len(r[1])] = r[1]
+    goal = lambda w: float(np.log(R.soft(b + X @ w)[i, y] + 1e-300).sum() - (w @ w) / (2 * sd ** 2))
+    for _ in range(steps):
+        p = R.soft(b + X @ w); mu = np.einsum("ij,ijk->ik", p, X); g = (X[i, y] - mu).sum(0) - w / sd ** 2; H = np.einsum("ij,ijk,ijl->kl", p, X, X) - mu.T @ mu + np.eye(len(w)) / sd ** 2; d = np.linalg.solve(H, g); v0 = goal(w); z = 1.
+        while z > 1e-4 and goal(w + z * d) < v0: z /= 2             # a full step can go much too far for things the tables call very rare
+        w = w + z * d
+        if np.abs(z * d).max() < 1e-4: break
+    return w
+
 class BattleModel:
     def __init__(self):
         z = lambda: np.zeros(3)
         self.c = [z(), defaultdict(z), defaultdict(z), defaultdict(z)]
         self.mv = defaultdict(float); self.n = 0.0
         self.k = (10., 20., 20., 30.); self.beta, self.km, self.beta_s, self.rho = 3.0, 10.0, 1.0, 0.0; self.kh, self.kr = 1e9, 0.0
+        self.A = None                    # what an attack would do now changes how often it is used (fit_sense)
         self.H = None                    # healing depends on how much HP is missing (fit_heal)
         self.W = self.ws = None          # memory of the match: class correction and who comes in (memory.py)
     @staticmethod
@@ -248,8 +288,8 @@ class BattleModel:
         if hist is not None: h = np.array(hist[:3], float); h[1] += self.kr * min(max(hist[3] - 1, 0), 4); prior = (self.kh * prior + h) / (self.kh + h.sum())
         if not can_switch: prior = prior * [1, 1, 0]; prior /= prior.sum()
         return prior, np.sqrt(prior * (1 - prior) / (N + 1))
-    def moves(self, actor, foe, ah, fh, revealed=(), locked=None, last=None):
-        """{category: {move: prob}}"""
+    def moves(self, actor, foe, ah, fh, revealed=(), locked=None, last=None, st=None):
+        """{category: {move: prob}}. st: the state, to use what we know about single attacks"""
         if locked: m = MOVES[tid(locked)]; return {("status" if m["cat"] == "Status" else "attack"): {m["name"]: 1.0}}
         ah, fh = max(1, round(ah / 5) * 5), max(1, round(fh / 5) * 5)
         bel = slot_belief(actor, revealed); dm = dict(_best(actor, foe, ah, fh, tuple(sorted(revealed)))[0]); b = species(actor)["base"]; out = {}
@@ -259,8 +299,12 @@ class BattleModel:
             q = np.array([bel[m] * np.exp(self.beta * min(1, dm.get(m, 0) / (fh / 100)) if cat == "attack" else 0) for m in ms]); q /= q.sum()
             c = np.array([self.mv.get((b, m), 0) * bel[m] for m in ms]); q = (c + self.km * q) / (c.sum() + self.km)
             if last in ms: q[ms.index(last)] *= np.exp(self.rho)          # habit and Choice items: repeats the last move
+            if cat == "attack" and st is not None and self.A is not None: q = q * np.exp(self.senses(ms, actor, foe, ah, fh, revealed, last, st) @ self.A)
             out[cat] = dict(zip(ms, q / q.sum()))
         return out
+    def senses(self, ms, actor, foe, ah, fh, revealed, last, st):
+        ah, fh = max(1, round(ah / 5) * 5), max(1, round(fh / 5) * 5); dm = dict(_best(actor, foe, ah, fh, tuple(sorted(revealed)))[0]); fresh = st[3] == "entry" or st[3] == "switch" and not last
+        return np.array([sense(m, dm.get(m), fh / 100, st[0], st[2], fresh, m in revealed) for m in ms])
     def switches(self, bench, foe, sit=None):
         if not bench: return {}
         if sit is not None and self.ws is not None: ns = list(sit["cand"]); return dict(zip(ns, R.soft(np.array([sit["cand"][n] for n in ns]) @ self.ws)))
@@ -269,7 +313,7 @@ class BattleModel:
     def predict(self, actor, foe, ah=100, fh=100, prev="entry", revealed=(), foe_revealed=(), bench=None, locked=None, last=None, hist=None, seen=None, foe_last=None, hps=None, dead=(0, 0)):
         """seen: what `memory.Log.see` says about this match (None: ignore it); foe_last: the last move of the one it faces; hps: {bench: HP %} already shown"""
         bench = bench or {}; st = state(actor, foe, ah, fh, prev, revealed, foe_revealed); p, sd = self.cats(st, actor, bool(bench), hist)
-        mv = self.moves(actor, foe, ah, fh, revealed, locked, last); p = p.copy()
+        mv = self.moves(actor, foe, ah, fh, revealed, locked, last, st); p = p.copy()
         for i, c in enumerate(CATS[:2]):
             if c not in mv: p[i] = 0
         p /= p.sum(); sit = None
@@ -420,6 +464,7 @@ def train(folder=None, verbose=True):
     if n < 20: raise SystemExit(f"Only {n} usable replays; need at least 20 (300+ recommended).")
     a, b = int(.7 * n), int(.85 * n); m = BattleModel()
     R = raw_logs(folder); upto = lambda i: learn_items([g for t, g in R if t <= P[i - 1][0]])
+    from . import hidden; set_hidden(None); set_hidden(hidden.learn([g for _, g in R]))      # how often sets have the newest items: not something the test asks about
     set_seen(upto(a)); set_learned(learn_moves([p for *_, p in P[:a]])); B = features(P[:b])         # nothing from the newest battles is used here
     for _, w, fs in B[:a]:
         for f in fs: m.add(f, w)
@@ -457,6 +502,12 @@ def train(folder=None, verbose=True):
         ll = lambda r, h: float(np.logaddexp(0, -(1 if r[2] else -1) * (r[1] + (r[0] @ h if h is not None else 0)))); Z1 = [(r[3], ll(r, half[battle[r[3]] % 2])) for r in rows]; Z0 = [(r[3], ll(r, None)) for r in rows]; rep["heal"] = [mean(Z1), mean(Z0)]
         if verbose: lo, hi = _gain(Z0, Z1, battle, rng); print(f"  {'+ HP: does it heal':22s} model {mean(Z1):.3f}   without it {mean(Z0):.3f}   gain {mean(Z0) - mean(Z1):+.3f} (95%: {lo:+.3f} to {hi:+.3f})")
     m.H = fit_heal(rows)
+    rows = sense_rows(m, test); half = [fit_sense([r for r in rows if battle[r[3]] % 2 != z]) for z in (0, 1)]
+    if half[0] is not None and half[1] is not None:
+        ll = lambda r, w: float(-np.log(max(SOFT(r[1] + (r[0] @ w if w is not None else 0))[r[2]], 1e-9))); Z1 = [(r[3], ll(r, half[battle[r[3]] % 2])) for r in rows]; Z0 = [(r[3], ll(r, None)) for r in rows]; rep["sense"] = [mean(Z1), mean(Z0)]
+        if verbose: lo, hi = _gain(Z0, Z1, battle, rng); print(f"  {'+ what it does: attack':22s} model {mean(Z1):.3f}   without it {mean(Z0):.3f}   gain {mean(Z0) - mean(Z1):+.3f} (95%: {lo:+.3f} to {hi:+.3f})")
+    m.A = fit_sense(rows)
+    if verbose and m.A is not None: print("  attacks used more or less than the tables say: " + ", ".join(f"{k} x{np.exp(w):.2f}" for k, w in zip(SENSE, m.A)))
     for _, w, fs in B[b:]:
         for f in fs: m.add(f, w)
     teach(m, B)
@@ -465,14 +516,16 @@ def train(folder=None, verbose=True):
     L = learn_moves([p for *_, p in P])
     for f in obs:                                          # moves met in our own matches stay possible
         if f["cat"] != "switch": L.setdefault(species(f["actor"])["name"], {}).setdefault(f["what"], .15)
-    if m.W is not None: (DATA / "memory.json").write_text(json.dumps(dict(W=m.W.tolist(), ws=m.ws.tolist(), H=None if m.H is None else m.H.tolist())), encoding="utf-8")
+    if m.W is not None: (DATA / "memory.json").write_text(json.dumps(dict(W=m.W.tolist(), ws=m.ws.tolist(), H=None if m.H is None else m.H.tolist(), A=None if m.A is None else m.A.tolist())), encoding="utf-8")
+    (DATA / "hidden_items.json").write_text(json.dumps(hidden_ := SETS.HIDDEN or {}, ensure_ascii=False), encoding="utf-8")
+    if verbose and hidden_.get("*"): print("  items missing from the usage stats, estimated from damage: " + ", ".join(f"{i} {100 * p:.0f}%" for i, p in hidden_["*"].items()))
     seen = upto(n); set_seen(seen); set_learned(L); save(m); (DATA / "seen_items.json").write_text(json.dumps(seen, ensure_ascii=False), encoding="utf-8")
     if verbose and obs: print(f"plus {len(obs)} turns from your own matches")
     return m, rep
 
 def save(m, path=None):
     d = dict(c0=m.c[0].tolist(), c=[[[list(k), v.tolist()] for k, v in t.items()] for t in m.c[1:]], mv=[[*k, v] for k, v in m.mv.items()],
-             n=m.n, W=None if m.W is None else m.W.tolist(), ws=None if m.ws is None else m.ws.tolist(), H=None if m.H is None else m.H.tolist(), k=m.k, beta=m.beta, km=m.km, beta_s=m.beta_s, rho=m.rho, kh=m.kh, kr=m.kr, learned=LEARNED or {})
+             n=m.n, W=None if m.W is None else m.W.tolist(), ws=None if m.ws is None else m.ws.tolist(), H=None if m.H is None else m.H.tolist(), A=None if m.A is None else m.A.tolist(), k=m.k, beta=m.beta, km=m.km, beta_s=m.beta_s, rho=m.rho, kh=m.kh, kr=m.kr, learned=LEARNED or {})
     (path or DATA / "battle_model.json").write_text(json.dumps(d), encoding="utf-8")
 
 def load(path=None):
@@ -487,6 +540,7 @@ def load(path=None):
     if not d.get("W") and path is None and (DATA / "memory.json").exists(): d.update(json.loads((DATA / "memory.json").read_text(encoding="utf-8")))      # saved by a version that did not know the memory part
     if d.get("W") and np.shape(d["W"])[1] == 4: m.W, m.ws = np.array(d["W"]), np.array(d["ws"])
     if d.get("H"): m.H = np.array(d["H"])
+    if d.get("A") and len(d["A"]) == len(SENSE): m.A = np.array(d["A"])
     return m
 
 # ---------------------------------------------------------------- what should we do?

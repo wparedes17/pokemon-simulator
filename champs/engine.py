@@ -52,7 +52,7 @@ def move_type(att, m, weather=None):
 
 # besides stages, `boosts` may hold: rf / ls = turns of Reflect / Light Screen left (Aurora Veil: both); bp / bs = how much more (or less, in %)
 # physical / special damage it takes than the set we assume, op / os = the same for the damage it does (learned in the match, see bulk.py)
-LASTING = ("rf", "ls", "bp", "bs", "op", "os"); BREAKS = {"brickbreak", "psychicfangs", "ragingbull"}
+LASTING = ("rf", "ls", "bp", "bs", "op", "os", "fallen"); BREAKS = {"brickbreak", "psychicfangs", "ragingbull"}
 SCREEN = {"reflect": ("rf",), "lightscreen": ("ls",), "auroraveil": ("rf", "ls")}
 
 def damage(att, dfn, move, weather=None, att_hp=1.0, def_hp=1.0, burned=False, roll=0.925, boosts=None):
@@ -92,9 +92,12 @@ def damage(att, dfn, move, weather=None, att_hp=1.0, def_hp=1.0, burned=False, r
     elif n == "Acrobatics" and not att.item: bp = 110
     elif n == "Knock Off" and dfn.item and not dfn.mega: bp = bp * 1.5
     elif n in ("Return", "Frustration"): bp = 102
+    elif n == "Last Respects": bp = 50 * (1 + min(5, b.get("fallen", 0)))          # fallen: how many on its side have fainted
+    elif n in ("Hex", "Infernal Parade") and b.get("d_ill"): bp *= 2                # the target has a status
     if not bp: return 0.0
     mod = 1.0
     if A == "Technician" and bp <= 60: mod *= 1.5
+    if A == "Supreme Overlord": mod *= 1 + .1 * min(5, b.get("fallen", 0))
     if A in ATE and m["type"] == "Normal": mod *= 1.2
     if A in FLAG_BOOST and FLAG_BOOST[A][0] in m["flags"]: mod *= FLAG_BOOST[A][1]
     if A == "Sheer Force" and m["secondary"]: mod *= 1.3
@@ -161,6 +164,18 @@ def damage(att, dfn, move, weather=None, att_hp=1.0, def_hp=1.0, burned=False, r
     elif h: dmg *= h if isinstance(h, int) else (5 if A == "Skill Link" else 3.1)
     elif A == "Parental Bond": dmg *= 1.25
     return float(dmg)
+
+def react(d, m, ty):
+    """stages the Pokemon d gets when the move m (of type ty) hits it and leaves it standing: {stat: stages}"""
+    a = d.ability; phys = m["cat"] == "Physical"
+    if a == "Stamina": return {"def": 1}
+    if a == "Weak Armor": return {"def": -1, "spe": 2} if phys else {}
+    if a == "Thermal Exchange": return {"atk": 1} if ty == "Fire" else {}
+    if a == "Justified": return {"atk": 1} if ty == "Dark" else {}
+    if a == "Rattled": return {"spe": 1} if ty in ("Dark", "Bug", "Ghost") else {}
+    if a == "Water Compaction": return {"def": 2} if ty == "Water" else {}
+    if a == "Steam Engine": return {"spe": 6} if ty in ("Fire", "Water") else {}
+    return {}
 
 def field_weather(x, y):
     """Slower setter wins when both set weather on entry."""
@@ -252,7 +267,7 @@ def duel(x, y, hx=1.0, hy=1.0, bx=(), by=(), sx="", sy="", fresh=True, wx="auto"
             boost[1 - i]["atk"] = boost[1 - i].get("atk", 0) + k
             if o.ability == "Competitive": boost[1 - i] = {"spa": 2, "atk": -1}
     burnt = [s == "brn" for s in sts]
-    disguise = [m.ability == "Disguise" and h >= .99 for m, h in zip(mons, hp)]
+    disguise = [m.ability == "Disguise" for m in mons]
     locked = [lx, None]
     for turn in range(12):
         if turn >= wt: w = None
@@ -261,7 +276,7 @@ def duel(x, y, hx=1.0, hy=1.0, bx=(), by=(), sx="", sy="", fresh=True, wx="auto"
                 if b.get(k) and turn >= b[k]: b[k] = 0
         choice = []
         for i in (0, 1):
-            t = move_table(mons[i], mons[1 - i], w, hp[i], hp[1 - i], burned=burnt[i], boosts={**boost[i], **{"d_" + k: v for k, v in boost[1 - i].items()}})
+            t = move_table(mons[i], mons[1 - i], w, hp[i], hp[1 - i], burned=burnt[i], boosts={**boost[i], **{"d_" + k: v for k, v in boost[1 - i].items()}, **({"d_ill": 1} if sts[1 - i] or burnt[1 - i] else {})})
             if locked[i]: t = [q for q in t if q[0] == locked[i]] or ([] if lx and i == 0 else t)
             if not t: choice.append((None, 0.0, 0)); continue
             ko = [q for q in t if q[1] >= hp[1 - i]]
@@ -300,6 +315,8 @@ def duel(x, y, hx=1.0, hy=1.0, bx=(), by=(), sx="", sy="", fresh=True, wx="auto"
             if m["selfBoost"] and mons[i].ability != "Contrary":
                 for s, v in m["selfBoost"].items(): boost[i][s] = max(-6, min(6, boost[i].get(s, 0) + v))
             if hp[j] > 0 and hp[j] <= .5 and not berry[j] and tid(mons[j].item or "") == "sitrusberry": hp[j] += .25; berry[j] = True
+            if d > 0 and hp[j] > 0:
+                for s, v in react(mons[j], m, move_type(mons[i], m, w)).items(): boost[j][s] = max(-6, min(6, boost[j].get(s, 0) + v))
             if min(hp) <= 0: break
         if tie and min(hp) <= 0: return 0.0
         if min(hp) <= 0: break
