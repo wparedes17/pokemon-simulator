@@ -18,7 +18,7 @@ if FORMAT == "doubles": from .doubles_team import DoublesMeta as Meta
 
 FILE = lambda: DATA / "matches.jsonl"
 PRIOR = dict(b0=(0., .5), b1=(2., 1.), w=(0., .5), u=(0., .5), gap=(.3, .3), low=(.3, .5))
-VERSION = "2026-12-29 exit"             # written with every match, to compare versions of the tool later
+VERSION = "2027-01-01 encore"           # written with every match, to compare versions of the tool later
 TIERS = ("Poke Ball", "Great Ball", "Ultra Ball", "Master Ball", "Championship"); SCORED = TIERS[3:]
 
 def read_score(tier=None, me=None, opp=None):

@@ -3,12 +3,13 @@
 The session is a list of typed lines (data/live.json). State is always rebuilt from it, so `undo` and resuming are safe.
 """
 import json, time
+from collections import defaultdict
 from functools import lru_cache
 from itertools import combinations
 import numpy as np
 from .dex import DATA, ITEMS, MOVES, SPECIES, NATURES, tid, species, effectiveness
-from .engine import Mon, WEATHER, damage, duel, instant, move_table, field_weather, speed, staged_speed, priority, move_type, UNRELIABLE, CHARGE_UP, LASTING, BREAKS, SCREEN, fight, heals
-from .sets import stats
+from .engine import react, Mon, WEATHER, damage, duel, instant, move_table, field_weather, speed, staged_speed, priority, move_type, UNRELIABLE, CHARGE_UP, LASTING, BREAKS, SCREEN, fight, heals
+from .sets import stats, item_odds
 from .team_builder import Meta, load_team, _stat_name
 from .updater import importance
 from . import battle_model as B, bulk as K, effects as X, memory as R, speed as V
@@ -18,7 +19,7 @@ NO_INTIM = ("Clear Body", "White Smoke", "Hyper Cutter", "Inner Focus", "Oblivio
 FIRST_TURN = {"fakeout", "firstimpression"}
 key = lambda b: tuple(sorted((k, v) for k, v in b.items() if v))
 STALL = {"toxic", "toxicspikes", "leechseed", "substitute", "protect", "rest", "recover", "roost", "softboiled", "slackoff", "wish", "synthesis", "moonlight", "strengthsap", "banefulbunker"}
-STATUS_NAME = {"brn": "burned", "par": "paralysed", "psn": "poisoned", "tox": "badly poisoned", "slp": "put to sleep", "frz": "frozen"}
+STATUS_NAME = {"brn": "burned", "par": "paralysed", "psn": "poisoned", "tox": "badly poisoned", "slp": "put to sleep", "frz": "frozen", "ywn": "drowsy (Yawn)"}
 rnd = lambda h: 0. if h <= 0 else 1. if h >= .99 else max(.05, round(h * 20) / 20)
 
 def plain(name):
@@ -30,10 +31,10 @@ def foe_form(name, mega):
     try: return _stat_name(name)
     except SystemExit: return name
 
-def foe_mon(form, revealed=(), item=None):
-    """item: what it really holds, when the match has shown it ('' = nothing left)"""
+def foe_mon(form, revealed=(), item=None, ability=None):
+    """item: what it really holds, when the match has shown it ('' = nothing left); ability: the same"""
     p, _ = B.profile(form); bel = B.slot_belief(form, revealed)
-    return X.holding(_foe(p, tuple(sorted(bel, key=lambda m: -bel[m])[:4])), item)
+    return X.able(X.holding(_foe(p, tuple(sorted(bel, key=lambda m: -bel[m])[:4])), item), ability)
 @lru_cache(maxsize=4096)
 def unevolved(m):
     """what it is until it Mega Evolves"""
@@ -48,7 +49,7 @@ def _foe(p, mv):
 
 # ---------------------------------------------------------------- decision
 import os
-W = dict(race=.237, switch=.205, ko=.763, hp=.371, best=.487, worst=.45, fail=.164, item=.05, deep=1., wide=4, near=.8, ahead=.14, plan=.73, loop=.105, waste=.13, dull=.05, sets=1., lead=.325)      # chosen on simulated battles, confirmed on others
+W = dict(race=.237, switch=.205, ko=.763, hp=.371, best=.487, worst=.45, fail=.164, item=.05, deep=1., wide=4, near=.8, ahead=.14, plan=.73, loop=.105, waste=.13, dull=.05, sets=1., lead=.325, kinds=3, rolls=1)      # chosen on simulated battles, confirmed on others
 W.update(json.loads(os.environ.get("CHAMPS_NEW_W") or os.environ.get("CHAMPS_W", "{}")))
 
 @lru_cache(maxsize=None)
@@ -60,12 +61,12 @@ def screens(S, side): return {k: n for k, n in S["scr_" + side].items() if n > 0
 
 def assumed(S, n):
     """the set the typed damage was compared with"""
-    F = S["foe"].get(n); return foe_mon(foe_form(n, F["mega"] if F else None), (), S["it_foe"].get(n))
+    F = S["foe"].get(n); return foe_mon(foe_form(n, F["mega"] if F else None), (), S["it_foe"].get(n), S["ab_foe"].get(n))
 
 def lasting(S, side, n=None, m=None):
     """what stays when a Pokemon leaves: screens on that side and, for theirs, what its damage has taught us. n: their Pokemon, m: the set we use for it"""
-    e = S["hit"].get(n) if side == "foe" and W["sets"] else None
-    return {**screens(S, side), **(K.adjust(assumed(S, n), m or assumed(S, n), e, S["it_foe"].get(n) is not None) if e else {})}
+    e = S["hit"].get(n) if side == "foe" and W["sets"] else None; k = sum(h <= 0 for h in S["me"].values()) if side == "me" else 3 - S["foe_left"] if any(o in ("Basculegion", "Basculegion-F", "Houndstone", "Kingambit") for o in S["foe"]) else 0
+    return {**screens(S, side), **({"fallen": k} if k else {}), **(K.adjust(assumed(S, n), m or assumed(S, n), e, S["it_foe"].get(n) is not None) if e else {})}
 
 def futile(S, side, m, x, h, st, other):
     """a status move that changes nothing now. side: who uses it; x, h: the user and its HP; st: status of the one in front (Mon `other`)"""
@@ -83,7 +84,7 @@ def learned(S, n, m):
 
 def tempo(S):
     """who moves first against the Pokemon in front of us: (posterior over its sets, what multiplies its Speed now, our Speed now)"""
-    n, F = S["foe_active"], S["foe"][S["foe_active"]]; m = foe_mon(foe_form(n, F["mega"]), tuple(sorted(F["rev"])), S["it_foe"].get(n)); a = S["active"]
+    n, F = S["foe_active"], S["foe"][S["foe_active"]]; m = foe_mon(foe_form(n, F["mega"]), tuple(sorted(F["rev"])), S["it_foe"].get(n), S["ab_foe"].get(n)); a = S["active"]
     P = V.posterior(m, tuple(S["spd"].get(n, ())), S["it_foe"].get(n) is not None or n in S["nochoice"])
     return P, V.modifier(m, S["wx"], S["b_foe"], S["st_foe"].get(n, ""), S["tw_foe"] > 0), staged_speed(S["sets"][a], S["wx"], S["b_me"], S["st_me"].get(a, "")) * (2 if S["tw_me"] else 1)
 
@@ -92,10 +93,26 @@ def recall(S, md, form, me, bench, hps=None):
     a = S["active"]; hps = {foe_form(n, f["mega"]): 100 * f["hp"] for n, f in S["foe"].items() if f["hp"] > 0 and n != S["foe_active"]} if hps is None else hps
     return dict(hist=S["hist"].get(S["foe_active"]), seen=S["log"].see("foe", "me", form, me) if S["log"] else None, foe_last=S["my_last"], hps=hps, dead=(3 - S["foe_left"], sum(h <= 0 for h in S["me"].values())))
 
+PLAIN = ("focussash", "lifeorb", "choiceband", "choicespecs", "assaultvest", "leftovers", "sitrusberry", "rockyhelmet")
+@lru_cache(maxsize=None)
+def kinds(name, shown=()):
+    """((item, probability), ...): the few items that change most what it does, without the Choice Scarf (speed.py). shown: moves it used"""
+    od = {i: p for i, p in item_odds(name).items() if i != "Nothing" and tid(i) != "choicescarf" and not ITEMS.get(tid(i), {}).get("mega")}; status = any(MOVES[m]["cat"] == "Status" for m in shown if m in MOVES); L = defaultdict(lambda: ["", 0., 0.])
+    for i, p in od.items():
+        k = tid(i)
+        if status and k in ("choiceband", "choicespecs", "assaultvest"): continue
+        g = L[k if k in PLAIN else ITEMS.get(k, {}).get("boost") or "other"]; g[2] += p
+        if p > g[1]: g[0], g[1] = i, p
+    q = sorted(L.values(), key=lambda g: -g[2])[:int(W["kinds"])]; q = [g for g in q if g[2] >= .12] or q[:1]; t = sum(g[2] for g in q); return tuple((g[0], g[2] / t) for g in q)
+
 def decide(S, md, bring=None):
     """`_decide` averaged over the Speeds the opponent may have: only groups that change who moves first are kept apart"""
     S = {**extras(), **S}; P, mod, ours = tempo(S); tail = 2 if S["tw_me"] else 1
     G = V.groups(P, mod, [ours] + [speed(S["sets"][n], S["wx"]) * tail for n, h in S["me"].items() if h > 0 and n != S["active"]]); tot = {}; how = {}
+    n = S["foe_active"]; S["mixed"] = False
+    if W["kinds"] > 1 and S["it_foe"].get(n) is None and not S["hit"].get(n) and not G[0][1].mega:
+        R_ = kinds(G[0][1].name, tuple(sorted(tid(i) for i in (S["foe"][n]["rev"])))); S["mixed"] = bool(R_)
+        G = [(p * q, X.holding(foe, i)) for p, foe in G for i, q in (R_ if R_ and tid(foe.item or "") != "choicescarf" else ((foe.item, 1.),))]; G = sorted(G, key=lambda g: -g[0])[:4]; t = sum(p for p, _ in G); G = [(p / t, foe) for p, foe in G]
     for p, foe in G:
         b = {}; res, probs, cats = _decide(S, md, b, foe, W["deep"] > 0)
         for v, k, w in res: tot[k, w] = tot.get((k, w), 0) + p * v
@@ -130,7 +147,7 @@ def _decide(S, md, bring=None, foe=None, deep=False, few=None):
     if few: keep = dict(sorted(keep.items(), key=lambda z: -z[1])[:few])
     tot = sum(keep.values()); probs = {k: p / tot for k, p in sorted(keep.items(), key=lambda z: -z[1])}
     seen = lambda n: next((m for m in S["foe"] if species(m)["base"] == species(n)["base"]), None)
-    foe_bench = [(learned(S, seen(n), foe_mon(n, S["foe"][seen(n)]["rev"] and tuple(sorted(S["foe"][seen(n)]["rev"])) or () if seen(n) else (), S["it_foe"].get(seen(n)))), S["foe"][seen(n)]["hp"] if seen(n) else 1., w, S["st_foe"].get(seen(n), "") if seen(n) else "") for n, w in bench.items()]
+    foe_bench = [(learned(S, seen(n), foe_mon(n, S["foe"][seen(n)]["rev"] and tuple(sorted(S["foe"][seen(n)]["rev"])) or () if seen(n) else (), S["it_foe"].get(seen(n)), S["ab_foe"].get(seen(n)))), S["foe"][seen(n)]["hp"] if seen(n) else 1., w, S["st_foe"].get(seen(n), "") if seen(n) else "") for n, w in bench.items()]
     mine = [n for n, h in S["me"].items() if h > 0 and n != act]
     LM = lasting(S, "me"); KM = key(LM)                                 # our screens stay when we switch; so do theirs, with what we learned about each of them
     LF = lambda m: lasting(S, "foe", seen(m.name) or m.name, m)
@@ -158,12 +175,15 @@ def _decide(S, md, bring=None, foe=None, deep=False, few=None):
                 h2 = hy - min(1, damage(x, y, MOVES[upx]["name"], w, hx, hy, sx == "brn", boosts={**bx, **{"d_" + k: q for k, q in by.items()}}) / y.stats["hp"]) * MOVES[upx]["acc"] / 100
                 v += mat(hy) - mat(h2) + W["race"] * race(x, hx, bx, sx, nx, y, h2, by, sy, ny, w, wt, lock, rest) if h2 > 0 else ko(hx)
             else: v += W["race"] * race(x, hx, bx, sx, nx, y, hy, by, sy, ny, w, wt, lock, rest)
-            if sy in ("slp", "frz"): v += .35
-            if sx in ("slp", "frz"): v -= .35
+            v += nod("foe", y, sy) - nod("me", x, sx)
             v += poison_cost(x, sx) * -1 + poison_cost(y, sy)
         elif hy > 0: v += W["race"] * max(race(m, h, LM, st, 0, y, hy, by, sy, ny, w, wt) if h > 0 else -1. for m, h, st in rest)
         elif hx > 0: v += answer(x, hx, bx, sx, nx, y, w, wt, ts_foe, lock, rest, out_foe)
         return v
+    def lost(side, m):
+        """turns it has already lost to its sleep, counting this one"""
+        n = m.name if side == "me" else seen(m.name) or m.name; here = n == (act if side == "me" else fa); return S["nap"].get((side, n), 0) + (here and S["st_" + side].get(n) in X.ASLEEP)
+    def nod(side, m, st): return (.35, .2, 0.)[min(2, lost(side, m))] if st in X.ASLEEP else .2 if st == "ywn" else 0.
     def team(x, hx, bx, sx, y, hy, by, sy, w, wt, rest, out_foe):
         """who is left on both sides: does each of theirs have an answer among ours, and how bad is the worst one of theirs for each of ours"""
         A = [(x, hx, key(bx), sx)] * (hx > 0) + [(m, h, KM, st) for m, h, st in rest if h > 0]
@@ -185,7 +205,7 @@ def _decide(S, md, bring=None, foe=None, deep=False, few=None):
         """they are in the middle of a two-turn move: next turn it lands on whoever we leave in front of it"""
         m = MOVES[up]; hurt = lambda z, h, st, b: min(h, damage(y, z, m["name"], w, hy, max(h, .01), sy == "brn", boosts={**by, **{"d_" + k: q for k, q in b.items()}}) / z.stats["hp"] * m["acc"] / 100); r = []
         first = (staged_speed(x, w, bx, sx) * twx > staged_speed(y, w, by, sy) * twy) != (trn > 0); hit = max((d for n, d, _ in _table(x, y, w, rnd(hx), rnd(hy), key({**bx, **{"d_" + k: q for k, q in by.items()}})) if not lock or n == lock), default=0)
-        if hy >= .99: hit = min(hit, .125) if y.ability == "Disguise" else min(hit, hy - .01) if tid(y.item or "") == "focussash" or y.ability == "Sturdy" else hit
+        if hy >= .99 or y.ability == "Disguise": hit = min(hit, .125) if y.ability == "Disguise" else min(hit, hy - .01) if tid(y.item or "") == "focussash" or y.ability == "Sturdy" else hit
         if first and up not in X.AWAY and hit >= hy: return ko(hx)
         h = hx - hurt(x, hx, sx, bx); y2 = hy - (hit if (h > 0 and not first) or (first and up not in X.AWAY) else 0)      # moving first against somebody out of reach is a wasted move
         if h > 0: r.append(mat(h) - mat(hx) + (mat(hy) - mat(y2) + W["race"] * race(x, h, bx, sx, nx, y, y2, by, sy, ny, w, wt, lock, rest) if y2 > 0 else ko(h)))
@@ -194,6 +214,14 @@ def _decide(S, md, bring=None, foe=None, deep=False, few=None):
             if k <= 0: continue
             k2 = k - hurt(q, k, st, LM); r.append(mat(k2) - mat(k) - W["switch"] + W["race"] * (race(q, k2, LM, st, 0, y, hy, by, sy, ny, w, wt) if k2 > 0 else -1.))
         return max(r)
+    def cling(d, ours):
+        """chance that a Pokemon with all its HP survives any single hit"""
+        a, s = tid(d.item or "") == "focussash", d.ability == "Sturdy"
+        if ours or d.mega: return float(a or s)
+        n = seen(d.name)
+        if d.item and S["it_foe"].get(n) is None and not (S.get("mixed") and d.name == foe.name): a = item_odds(d.name).get("Focus Sash", 0.)
+        if d.ability in ("Stamina", "Sturdy", "Rock Head") and S["ab_foe"].get(n) is None: s = stats()["pokemon"].get(d.name, {}).get("abilities", {}).get("Sturdy", float(s))
+        return 1 - (1 - a) * (1 - s)
     def y_evolved(y): return y.base == species(fa)["base"] and F["mega"] is True
     leavers = None
     def pivot_in(n_max=3):
@@ -214,7 +242,7 @@ def _decide(S, md, bring=None, foe=None, deep=False, few=None):
     def follow(kind, what, ok, ow, x, hx, bx, sx, nx, y, hy, by, sy, ny, w, wt, tsm, tsf, lock, ox, oy, ax, ay, ux, uy, order):
         """both are still standing: value of playing the next turn too, with what they would probably do then"""
         T = dict(S); yn = seen(y.name) or next((o for o in S["unseen"] if species(o)["base"] == y.base), fa); stay, held = x.name == act, y.name == foe.name
-        T["me"] = {**S["me"], **({act: ox} if ox is not None else {}), x.name: hx}; T["sets"] = {**S["sets"], x.name: x}; T["active"] = x.name; T["ty_me"] = T["ty_foe"] = None
+        T["me"] = {**S["me"], **({act: ox} if ox is not None else {}), x.name: hx}; T["mixed"] = S.get("mixed", False); T["sets"] = {**S["sets"], x.name: x}; T["active"] = x.name; T["ty_me"] = T["ty_foe"] = None
         moved = kind == "move" and x.mega and stay and S["me_mega"] is None; T["me_mega"] = act if kind == "move" and me.mega and S["me_mega"] is None else S["me_mega"]
         G = {n: dict(f) for n, f in S["foe"].items()}
         if oy is not None: G[fa]["hp"] = oy
@@ -226,16 +254,18 @@ def _decide(S, md, bring=None, foe=None, deep=False, few=None):
         T["scr_me"], T["scr_foe"] = ({k: b[k] - 1 for k in ("rf", "ls") if b.get(k, 0) > 1} for b in (bx, by)); bx, by = ({k: v for k, v in b.items() if k not in LASTING} for b in (bx, by))
         if kind == "move" and stay: T["used_me"] = {**S["used_me"], act: {**S["used_me"].get(act, {}), what: S["used_me"].get(act, {}).get(what, 0) + 1}}
         T["stuck"] = S["stuck"] if stay and held else 0; T["loop"] = S["loop"] + 1 if kind == "move" and MOVES[tid(what)]["cat"] == "Status" and MOVES[tid(what)]["heal"] and stay and held and hx - hy <= S["me"][act] - F["hp"] + .05 and hy > F["hp"] - .03 else 0
-        T.update(b_me=bx, b_foe=by, st_me={**S["st_me"], x.name: sx}, st_foe={**S["st_foe"], yn: sy}, tox_me=nx, tox_foe=ny, wx=w, wxt=wt, tspikes_me=tsm, tspikes_foe=tsf, my_entry=not stay, foe_entry=not held, sub_me=ux, sub_foe=uy, tr=trn, tw_me=max(0, S["tw_me"] - 1), tw_foe=max(0, S["tw_foe"] - 1),
+        T["nap"] = {**S["nap"], **({("me", x.name): lost("me", x)} if sx in X.ASLEEP else {}), **({("foe", yn): lost("foe", y)} if sy in X.ASLEEP else {})}; up = lambda s: "" if s == "ywn" else s      # leaving ends the drowsiness
+        T["ab_foe"] = {**S["ab_foe"], **({yn: X.BUSTED} if y.ability == X.BUSTED else {})}
+        T.update(b_me=bx, b_foe=by, st_me={**{n: up(s) for n, s in S["st_me"].items()}, x.name: sx}, st_foe={**{n: up(s) for n, s in S["st_foe"].items()}, yn: sy}, tox_me=nx, tox_foe=ny, wx=w, wxt=wt, tspikes_me=tsm, tspikes_foe=tsf, my_entry=not stay, foe_entry=not held, sub_me=ux, sub_foe=uy, tr=trn, tw_me=max(0, S["tw_me"] - 1), tw_foe=max(0, S["tw_foe"] - 1),
                  up_me=MOVES[ax]["name"] if ax else None, up_foe=MOVES[ay]["name"] if ay else None, prot_me=kind == "move" and tid(what) in X.PROTECT, prot_foe=ok == "status" and tid(ow) in X.PROTECT,
                  my_last=lock if lock else what if kind == "move" and stay else None, last=ow if ok != "switch" and held else None, prev=ok, disabled=S.get("disabled", ()) if stay else ())
         for n_, side in ((tid(what) if kind == "move" else "", "foe"), (tid(ow) if ok == "status" else "", "me")):
             if n_ == "stealthrock": T["rocks_" + side] = True
             elif n_ == "spikes": T["spikes_" + side] = min(3, S["spikes_" + side] + 1)
         t = S["enc_foe"]; T["enc_foe"] = (t[0], t[1] - 1) if t and t[1] > 1 and held else None
-        if kind == "move" and tid(what) == "encore" and held and not ay:
+        if kind == "move" and tid(what) == "encore" and held and not ay and not S["enc_foe"]:      # on a target that is already locked it fails
             z = ow if ok != "switch" and order != "me" else S["last"]
-            if z and tid(z) not in ("encore", "struggle"): T["enc_foe"] = (z, 2)
+            if z and tid(z) not in ("encore", "struggle"): T["enc_foe"] = (z, 2 if order == "me" else 3)      # three of its moves, counting the one of this turn if it was still to come
         h = list(S["hist"].get(fa, (0, 0, 0, 0))); B.remember(h, ok); T["hist"] = {**S["hist"], fa: h}
         if S["log"]:
             q = S["log"].copy(); q.turn += 1; q.add("foe", form, act, R.kind(ok, ow)); q.add("me", act, form, 3 if kind == "switch" else R.kind("status" if MOVES[tid(what)]["cat"] == "Status" else "attack", what)); T["log"] = q
@@ -256,12 +286,12 @@ def _decide(S, md, bring=None, foe=None, deep=False, few=None):
             if z: w, wt = z, 5
         for m, evolves in sorted(((x, kind == "move" and x.mega and S["me_mega"] is None), (y, ok != "switch" and y.mega and F["mega"] is None)), key=lambda q: -q[0].stats["spe"]):
             if evolves and m.ability in WEATHER: w, wt = WEATHER[m.ability], 5
-        acts = []
-        if kind == "move" and sx not in ("slp", "frz"): m = MOVES[tid(what)]; acts.append((priority(x, m, hx), staged_speed(x, w, bx, sx) * twx, 1, m))
-        if ok != "switch" and sy not in ("slp", "frz"): m = MOVES[tid(ow)]; acts.append((priority(y, m, hy), staged_speed(y, w, by, sy) * twy, 0, m))
+        wake = (X.awake(sy, S["nap"].get(("foe", fa), 0)), X.awake(sx, S["nap"].get(("me", act), 0))); born = (sy, sx); acts = []
+        if kind == "move" and wake[1] > 0: m = MOVES[tid(what)]; acts.append((priority(x, m, hx), staged_speed(x, w, bx, sx) * twx, 1, m))
+        if ok != "switch" and wake[0] > 0: m = MOVES[tid(ow)]; acts.append((priority(y, m, hy), staged_speed(y, w, by, sy) * twy, 0, m))
         acts.sort(key=lambda q: (-q[0], back_order * q[1], q[2]))
         # one side: (HP, stages, status, Mon, behind a Substitute, protecting move of this turn, HP of the one that pivoted out, two-turn move it is in the middle of)
-        states = [(1., (hx, tuple(bx.items()), sx, x, ux, "", None, upx if kind == "move" and sx not in ("slp", "frz") else ""), (hy, tuple(by.items()), sy, y, uy, "", None, upy if ok != "switch" and sy not in ("slp", "frz") else ""), 0., False, w, wt, tsm, tsf)]
+        states = [(1., (hx, tuple(bx.items()), sx, x, ux, "", None, upx if kind == "move" and wake[1] > 0 else ""), (hy, tuple(by.items()), sy, y, uy, "", None, upy if ok != "switch" and wake[0] > 0 else ""), 0., False, w, wt, tsm, tsf)]
         def swap(mine_, X_, Y_, e, bon, w, wt, tsm, tsf):
             """the mover leaves and e = (Mon, HP, status) comes in"""
             (ha, *_), other = (X_, Y_) if mine_ else (Y_, X_); m, h0, st0 = e; h, st, ts = arrive(m, h0, st0, "me" if mine_ else "foe", tsm if mine_ else tsf); evo = S["me_mega"] == m.name if mine_ else False
@@ -290,11 +320,17 @@ def _decide(S, md, bring=None, foe=None, deep=False, few=None):
             return r or [(1., X_, Y_, bon, w, wt, tsm, tsf)]
         for pos, (_, _, mine_, m) in enumerate(acts):
             nxt = []; mid = tid(m["name"]); sg = 1 if mine_ else -1; other = S["foe_left"] - 1 if mine_ else len(mine)
-            for old in states:
-                p, X_, Y_, bon, flinch, w, wt, tsm, tsf = old
+            work = [(old, None, None, False) for old in states]
+            while work:
+                old, R0, C0, up_ = work.pop(); p, X_, Y_, bon, flinch, w, wt, tsm, tsf = old
                 if X_[0] <= 0 or Y_[0] <= 0: nxt.append(old); continue
                 if flinch and pos == 1: nxt.append((p, (*X_[:7], "") if mine_ else X_, Y_ if mine_ else (*Y_[:7], ""), *old[3:])); continue      # flinching also ends its two-turn move
                 (ha, ba, sa, a, ua, ga, ta, up), (hd, bd, sd, d, ud, gd, td, away) = (X_, Y_) if mine_ else (Y_, X_); ba, bd = dict(ba), dict(bd); phys = "contact" in m["flags"]
+                if sa and not up_ and (sa in X.ASLEEP or sa == "par"):         # asleep, frozen or paralysed: does it act?
+                    c = wake[mine_] if sa == born[mine_] else X.awake(sa, 0)
+                    if c < 1: nxt.append((p * (1 - c), *old[1:]))
+                    if c > 0: z = (ha, tuple(ba.items()), "" if sa in X.ASLEEP else sa, a, ua, ga, ta, up); work.append(((p * c, *((z, Y_) if mine_ else (X_, z)), *old[3:]), None, None, True))
+                    continue
                 start = m["charge"] and up != mid and not instant(a, m, w); up = mid if start else ""; a = X.retyped(a, X.type_after(a, m["name"], w)); hit = 1. if mid == "toxic" and "Poison" in a.sp["types"] else m["acc"] / 100
                 def out(q, ha=ha, sa=sa, ua=ua, ga=ga, hd=hd, bd_=None, sd=sd, ud=ud, bon=bon, fl=False, w=w, wt=wt, tsm=tsm, tsf=tsf, d_=d, go=False, up=up, away=away, ex=False):
                     if q <= 0: return
@@ -330,14 +366,14 @@ def _decide(S, md, bring=None, foe=None, deep=False, few=None):
                         ha2 = min(1, ha + heals(m, w))
                         if mid == "rest" and ha < .995: sa = "slp"
                     if mid in SCREEN and (mid != "auroraveil" or w == "Snow"):
-                        for k in SCREEN[mid]: ba[k] = ba.get(k) or (8 if tid(a.item or "") == "lightclay" else 5)
+                        for k in SCREEN[mid]: ba[k] = ba.get(k) or (8 if tid(a.item or "") == "lightclay" or not mine_ and S["it_foe"].get(fa) is None else 5)
                     if mid == "haze": ba, bd = ({k: v for k, v in b.items() if k in LASTING} for b in (ba, bd))
                     if mid == "defog": bd = {k: v for k, v in bd.items() if k not in ("rf", "ls")}
                     if m["boosts"]:
                         tgt = ba if own else bd
                         if own or not blocked and d.ability not in ("Magic Bounce", "Good as Gold"):
                             for k, v in m["boosts"].items(): tgt[k] = max(-6, min(6, tgt.get(k, 0) + v))
-                    if mid in X.STATUS_MOVE and not sd and not blocked and not X.immune(X.STATUS_MOVE[mid], d, m, w, a): sd2 = X.STATUS_MOVE[mid]
+                    if mid in X.STATUS_MOVE and not sd and not blocked and not X.immune(X.STATUS_MOVE[mid], d, m, w, a): sd2 = "ywn" if mid == "yawn" else X.STATUS_MOVE[mid]
                     there = "foe" if mine_ else "me"
                     if mid == "stealthrock": bon2 += sg * (0 if S["rocks_" + there] else .13 * other)
                     elif mid == "toxicspikes":
@@ -354,11 +390,23 @@ def _decide(S, md, bring=None, foe=None, deep=False, few=None):
                 fail = (mid in FIRST_TURN and not (S["my_entry"] if mine_ else S["foe_entry"])) or (mid in UNRELIABLE and mid not in FIRST_TURN) \
                     or (mid in ("suckerpunch", "thunderclap") and (pos == 1 or (mine_ and (ok != "attack")) or (not mine_ and (kind == "switch" or MOVES[tid(what)]["cat"] == "Status"))))
                 if fail: out(1., bon=bon - sg * (W["fail"] if ok == "status" or not mine_ and kind == "move" and MOVES[tid(what)]["cat"] == "Status" else 0)); continue      # they got a free turn
-                ex = hd > .5 and exits(d, not mine_); dm = damage(a, unevolved(d) if ex else d, m["name"], w, max(ha, .01), max(hd, .01), sa == "brn", .925, {**ba, **{"d_" + k: v for k, v in bd.items()}}) / d.stats["hp"] * far
+                ex = hd > .5 and exits(d, not mine_); dm = damage(a, unevolved(d) if ex else d, m["name"], w, max(ha, .01), max(hd, .01), sa == "brn", .925, {**ba, **{"d_" + k: v for k, v in bd.items()}, **({"d_ill": 1} if sd and sd != "ywn" else {})}) / d.stats["hp"] * far
                 if m["recharge"]: dm *= .55
                 if ud and dm > 0 and "sound" not in m["flags"] and a.ability != "Infiltrator": out(hit, ud=dm < .25, go=go); out(1 - hit, ha=ha - crash); continue      # the Substitute takes it
-                if d.ability == "Disguise" and hd >= .99 and dm > 0: dm = .125
-                elif dm >= hd >= .99 and (tid(d.item or "") == "focussash" or d.ability == "Sturdy") and not m["multihit"]: dm = hd - .01
+                if d.ability == "Disguise" and dm > 0: dm = .125; hidden = True
+                else:
+                    hidden = False
+                    if W["rolls"] and dm > 0:                           # the roll decides whether it faints: play both
+                        lo, hi = dm * .85 / .925, dm / .925
+                        if R0 is None and lo < hd < hi:
+                            c = (hi - hd) / (hi - lo)
+                            if p * min(c, 1 - c) > .02: work += [((p * c, *old[1:]), 1, C0, up_), ((p * (1 - c), *old[1:]), 0, C0, up_)]; continue
+                        if R0 == 1: dm = max(dm, hd + 1e-6)
+                        elif R0 == 0: dm = (lo + hd) / 2
+                    if dm >= hd >= .99 and not m["multihit"]:            # Focus Sash or Sturdy, as likely as it is
+                        c = cling(d, not mine_)
+                        if C0 is None and p * min(c, 1 - c) > .02: work += [((p * c, *old[1:]), R0, True, up_), ((p * (1 - c), *old[1:]), R0, False, up_)]; continue
+                        if C0 or C0 is None and c >= .5: dm = hd - .01
                 if not dm: out(1., ha=ha - crash, bon=bon - (W["switch"] if mine_ else 0)); continue      # no effect: a pivot stays in, and we gave the turn away as if we had switched
                 if mid in BREAKS: bd = {k: v for k, v in bd.items() if k not in ("rf", "ls")}
                 hd2 = max(0, hd - dm); dealt = (hd - hd2) * d.stats["hp"] / a.stats["hp"]; ha2, sa2, bon2, ts2 = ha, sa, bon, [tsm, tsf]
@@ -368,6 +416,9 @@ def _decide(S, md, bring=None, foe=None, deep=False, few=None):
                 contact = phys; d2 = d; it = tid(d.item or "")
                 if it == "sitrusberry" and 0 < hd2 <= .5: hd2 += .25; d2 = X.holding(d, "")
                 elif it == "airballoon" or mid == "knockoff" and it: d2 = X.holding(d, "")
+                if hidden: d2 = X.busted(d2)
+                if dm > 0 and hd2 > 0:
+                    for k, v in react(d, m, move_type(a, m, w)).items(): bd[k] = max(-6, min(6, bd.get(k, 0) + v))
                 if mid == "knockoff" and d2 is not d and hd2 > 0: bon2 += sg * W["item"]
                 if contact and a.ability != "Magic Guard": ha2 -= X.ROUGH.get(d.ability, 0) + (1 / 4 if d.ability == "Aftermath" and hd2 <= 0 else 0) + (1 / 6 if tid(d.item or "") == "rockyhelmet" else 0)
                 if m["selfdestruct"]: ha2 = 0
@@ -402,6 +453,8 @@ def _decide(S, md, bring=None, foe=None, deep=False, few=None):
             n1, n2 = (nx if ox is None else 0) + (sx == "tox"), (ny if oy is None else 0) + (sy == "tox")
             if hx > 0 and hy > 0:                                       # end of the turn: poison, burn, Leftovers, Poison Heal
                 (hx, sx), (hy, sy) = X.end_turn(x_, hx, sx, nx if ox is None else 0, w), X.end_turn(y_, hy, sy, ny if oy is None else 0, w)
+                if sx == "ywn" and kind == "move" and x_.name == act and ox is None and S["st_me"].get(act) == "ywn": sx = "slp"      # Yawn: asleep at the end of the next turn, unless it leaves
+                if sy == "ywn" and ok != "switch" and y_.name == foe.name and oy is None and S["st_foe"].get(fa) == "ywn": sy = "slp"
             lk = lock if x_.name == x.name and X.choice(x_) else None; z = leaf(x_, hx, dict(bx), sx, n1, y_, hy, dict(by), sy, n2, w if wt > 1 else None, wt - 1, tsm, tsf, lk, ox, oy, ax, ay)
             if deep and hx > 0 and hy > 0 and p * probs.get((ok, ow), 1.) > .012: z += W["deep"] * (follow(kind, what, ok, ow, x_, hx, dict(bx), sx, n1, y_, hy, dict(by), sy, n2, w if wt > 1 else None, wt - 1 if wt > 1 else 0, tsm, tsf, lk, ox, oy, ax, ay, ux, uy, first) - W["ahead"] - z)      # `ahead`: one more turn always looks this much better, measured on 13580 positions
             v += p * (z + bon)
@@ -419,6 +472,7 @@ def _decide(S, md, bring=None, foe=None, deep=False, few=None):
     if X.choice(me) and S["my_last"] in moves: moves = [S["my_last"]]
     moves = [m for m in moves if m not in S.get("disabled", ())] or moves
     moves = [m for m in moves if S["used_me"].get(act, {}).get(m, 0) < MOVES[tid(m)]["pp"]] or moves      # no uses left
+    if S["enc_foe"]: moves = [m for m in moves if tid(m) != "encore"] or moves      # a second Encore always fails, also if they switch
     if upx: moves = [S["up_me"]]
     opts = [("move", m) for m in moves] + [("switch", n) for n in mine if not upx]
     def value(k, w, deep=False):
@@ -444,8 +498,8 @@ def _table(a, d, w, ha, hd, b): return tuple(move_table(a, d, w, ha, hd, boosts=
 
 def hits(S):
     """what each of our moves does to the Pokemon in front of us now: [(move, lowest, highest)], fractions of its max HP"""
-    S = {**extras(), **S}; x = X.retyped(S["sets"][S["active"]], S["ty_me"]); f = S["foe_active"]; F = S["foe"][f]; y = X.retyped(learned(S, f, foe_mon(foe_form(f, F["mega"]), tuple(sorted(F["rev"])), S["it_foe"].get(f))), S["ty_foe"])
-    w = WEATHER[x.ability] if x.mega and S["me_mega"] is None and x.ability in WEATHER else S["wx"]; b = {**S["b_me"], **{"d_" + k: v for k, v in {**S["b_foe"], **lasting(S, "foe", f, y)}.items()}}
+    S = {**extras(), **S}; x = X.retyped(S["sets"][S["active"]], S["ty_me"]); f = S["foe_active"]; F = S["foe"][f]; y = X.retyped(learned(S, f, foe_mon(foe_form(f, F["mega"]), tuple(sorted(F["rev"])), S["it_foe"].get(f), S["ab_foe"].get(f))), S["ty_foe"])
+    w = WEATHER[x.ability] if x.mega and S["me_mega"] is None and x.ability in WEATHER else S["wx"]; b = {**S["b_me"], **{"d_" + k: v for k, v in {**S["b_foe"], **lasting(S, "foe", f, y)}.items()}, **({"d_ill": 1} if S["st_foe"].get(f) not in (None, "", "ywn") else {}), **{k: v for k, v in lasting(S, "me").items() if k == "fallen"}}
     r = lambda m, z: damage(x, y, m, w, max(.01, S["me"][S["active"]]), max(.01, F["hp"]), S["st_me"].get(S["active"]) == "brn", z, b) / y.stats["hp"]
     return [(m, r(m, .85), r(m, 1.)) for m in x.moves if MOVES[tid(m)]["cat"] != "Status"]
 
@@ -466,7 +520,7 @@ def as_human(S, md, moves, bench):
 def extras():
     """what `decide` also uses when the session knows it"""
     return dict(wx=None, wxt=0, spikes_me=0, spikes_foe=0, tspikes_me=0, tspikes_foe=0, sub_me=False, sub_foe=False, prot_me=False, prot_foe=False, ty_me=None, ty_foe=None, tox_me=0, tox_foe=0, me_mega=None, hist={}, it_foe={},
-                up_me=None, up_foe=None, tr=0, tw_me=0, tw_foe=0, spd={}, nochoice=set(), my_rev={}, enc_foe=None, log=None, scr_me={}, scr_foe={}, hit={}, used_me={}, used_foe={}, loop=0, stuck=0)      # two-turn moves under way, Trick Room and Tailwind turns, Speed evidence per Pokemon, those that cannot hold a Choice item
+                up_me=None, up_foe=None, tr=0, tw_me=0, tw_foe=0, spd={}, nochoice=set(), my_rev={}, enc_foe=None, log=None, scr_me={}, scr_foe={}, hit={}, ab_foe={}, nap={}, used_me={}, used_foe={}, loop=0, stuck=0)      # two-turn moves under way, Trick Room and Tailwind turns, Speed evidence per Pokemon, those that cannot hold a Choice item
 
 def poison_cost(m, st):
     """poison keeps costing HP after this duel; Poison Heal turns it into a gift"""
@@ -474,7 +528,7 @@ def poison_cost(m, st):
 
 def send_in(S):
     """best replacement after a faint (or a pivot move)"""
-    S = {**extras(), **S}; F = S["foe"][S["foe_active"]]; alive = F["hp"] > 0; y = X.retyped(learned(S, S["foe_active"], foe_mon(foe_form(S["foe_active"], F["mega"]), tuple(sorted(F["rev"])), S["it_foe"].get(S["foe_active"]))), S["ty_foe"]); out = []; st = lambda s: s if s in ("brn", "par", "psn", "tox") else ""
+    S = {**extras(), **S}; F = S["foe"][S["foe_active"]]; alive = F["hp"] > 0; y = X.retyped(learned(S, S["foe_active"], foe_mon(foe_form(S["foe_active"], F["mega"]), tuple(sorted(F["rev"])), S["it_foe"].get(S["foe_active"]), S["ab_foe"].get(S["foe_active"]))), S["ty_foe"]); out = []; st = lambda s: s if s in ("brn", "par", "psn", "tox") else ""
     for n, h in S["me"].items():
         if h <= 0 or n == S["active"]: continue
         m = S["sets"][n]; h, sx, _ = X.enter_hazards(m, h, S["st_me"].get(n, ""), S["rocks_me"], S["spikes_me"], S["tspikes_me"], effectiveness)
@@ -501,7 +555,7 @@ HELP = """Type each turn as:   our action / their action / our HP  their HP   [/
 Extras (comma separated):  opp mega,  me nomega (we did NOT Mega Evolve),  opp atk+2,  me spe-1,  opp brn | par | psn | tox (badly poisoned) | slp | frz | ok,  me tox,
    wx sun | rain | sand | snow | none,  tspikes me 2,  spikes opp 1,  sub opp on | off,  screens opp on | none,
    first me | first opp (who moved first: teaches the tool how fast they are),  tr on | off (Trick Room),  tw me on | tw opp off (Tailwind),
-   opp enc none (our Encore ended or failed),
+   opp enc none (our Encore ended or failed),\n   me missed | opp missed,  me crit | opp crit (critical hit),  opp ate | me ate (Sitrus Berry eaten),  opp ywn (drowsy)
    opp item Leftovers,  me item none (used or knocked off),  rocks me gone,
    in Dragonite (we pivoted or were forced out, also right after coming in: Emergency Exit, Eject Button),  opp in Heatran,  out 45 / opp out 45 (HP of the one that left; the turn's HP is the newcomer's)
 Two-turn moves (Dig, Fly, Phantom Force, Dive, Bounce): type the move in both turns. If the tool got it wrong: charge opp none
@@ -556,7 +610,7 @@ class Session:
         S["active"], S["b_me"], S["my_last"], S["my_entry"] = n, {}, None, True
         if S["foe_active"] and S["sets"][n].ability == "Intimidate" and foe_mon(foe_form(S["foe_active"], None)).ability not in NO_INTIM: S["b_foe"]["atk"] = S["b_foe"].get("atk", 0) - 1
     @staticmethod
-    def _foe(S, n=None): n = n or S["foe_active"]; return foe_mon(foe_form(n, S["foe"][n]["mega"]), (), S["it_foe"].get(n))
+    def _foe(S, n=None): n = n or S["foe_active"]; return foe_mon(foe_form(n, S["foe"][n]["mega"]), (), S["it_foe"].get(n), S["ab_foe"].get(n))
     def _item(self, S, side, n, item, note=None):
         """n now holds `item` ('' = nothing)"""
         if side == "me": S["sets"][n] = X.holding(S["sets"][n], item)
@@ -570,7 +624,9 @@ class Session:
     def _arrive(self, S, side, n):
         """a newcomer: volatile effects end, Toxic Spikes may poison it"""
         for k, v in (("sub_", False), ("prot_", False), ("ty_", None), ("tox_", 0), ("up_", None)): S[k + side] = v
-        m = S["sets"][n] if side == "me" else self._foe(S, n); st = S["st_" + side]; old = st.get(n, "")
+        m = S["sets"][n] if side == "me" else self._foe(S, n); st = S["st_" + side]
+        for q in [q for q, z in st.items() if z == "ywn"]: st[q] = ""     # leaving cures the drowsiness
+        old = st.get(n, "")
         h0 = S["me"][n] if side == "me" else S["foe"][n]["hp"]; h, new, S["tspikes_" + side] = X.enter_hazards(m, h0, old, S["rocks_" + side], S["spikes_" + side], S["tspikes_" + side], effectiveness)
         if h < h0:                                                      # the HP typed at the end of the turn replaces this; after a KO nobody types it
             h = max(h, .01)
@@ -597,7 +653,7 @@ class Session:
             elif mid == "spikes" and d.ability != "Magic Bounce": S["spikes_" + f] = min(3, S["spikes_" + f] + 1)
             elif mid in X.WEATHER_MOVE: self._weather(S, X.WEATHER_MOVE[mid])
             elif mid in SCREEN and (mid != "auroraveil" or S["wx"] == "Snow"):
-                n = 8 if tid(start[k].item or "") == "lightclay" else 5
+                n = 8 if tid(start[k].item or "") == "lightclay" or k == "foe" and S["it_foe"].get(fa) is None else 5      # theirs: 116 of the 155 that ran out in replays lasted 8 turns
                 for q in SCREEN[mid]: S["scr_" + k][q] = S["scr_" + k].get(q, 0) or n
             if mid == "defog" or mid in BREAKS and hurt: S["scr_" + f] = {}
             elif mid == "substitute" and same[k] and hp1[k] > 0: S["sub_" + k] = True
@@ -610,6 +666,8 @@ class Session:
             if hp1[f] > 0 and not S["st_" + f].get(name(f)) and not guard[f] and not S["sub_" + f]:
                 z = X.STATUS_MOVE.get(mid) if m["acc"] >= 75 and mid != "yawn" else X.STATUS_CHANCE[mid][0] if hurt and X.STATUS_CHANCE.get(mid, ("", 0))[1] >= 1 else None
                 if z and not X.immune(z, d, m, S["wx"], start[k]): S["st_" + f][name(f)] = z; S["notes"].append(f"Assumed {name(f)} got {STATUS_NAME[z]} from {m['name']}. If not, undo and choose Healthy")
+            if mid == "yawn" and hp1[f] > 0 and not S["st_" + f].get(name(f)) and not guard[f] and not S["sub_" + f] and not X.immune("slp", d, m, S["wx"], start[k]):
+                S["st_" + f][name(f)] = "ywn"; S["notes"].append(f"{name(f)} is drowsy (Yawn): it falls asleep at the end of the next turn, unless it leaves")
             S["prot_" + k] = guard[k] and same[k]
             it = tid(d.item or "")
             if not hurt or not it or d.mega: continue
@@ -617,7 +675,7 @@ class Session:
             elif it == "airballoon": self._item(S, f, name(f), "")
             elif it == "sitrusberry" and hp1[f] > 0:                    # eaten at 50% or less: does the drop look like the damage alone, or like the damage and a 25% heal?
                 y = start[k]; drop = hp0[f] - hp1[f]; e = min(damage(y, d, m["name"], S["wx"], boosts={**S["b_" + k], **{"d_" + s: v for s, v in {**S["b_" + f], **lasting(S, f, name(f), d)}.items()}}) / d.stats["hp"], hp0[f])
-                if hp1[f] <= .5 or hp1[f] <= .75 and hp0[f] - drop - .25 <= .5 and abs(e - drop - .25) < abs(e - drop): self._item(S, f, name(f), "", f"Assumed {name(f)} ate its Sitrus Berry")
+                if hp1[f] <= .5 or hp1[f] <= .75 and hp0[f] - drop - .25 <= .5 and abs(e - drop - .25) < abs(e - drop): self._item(S, f, name(f), "", f"Assumed {name(f)} ate its Sitrus Berry" if hp1[f] >= .25 else f"{name(f)} holds no Sitrus Berry: it would have eaten it")
     def _foe_items(self, S, a, o, h0, h1, before):
         """what a turn without damage from us, or two different moves, say about the item of the Pokemon in front of us"""
         n = S["foe_active"]; m = self._foe(S); it = tid(m.item or ""); d = h1 - h0; st = S["st_foe"].get(n, "")
@@ -635,7 +693,7 @@ class Session:
         if S is None:                                                   # "start / our lead / their lead"
             self.S = S = dict(me={n: 1. for n in self.d["picks"]}, sets={m.name: m for m in self.team if m.name in self.d["picks"]}, active=None, foe={}, foe_active=None,
                 unseen=list(self.d["opp"]), foe_left=3, b_me={}, b_foe={}, st_me={}, st_foe={}, prev="entry", last=None, my_last=None, my_entry=True, foe_entry=True,
-                rocks_me=False, rocks_foe=False, foe_mega_used=False, need=None, **{**extras(), "hist": {}, "it_foe": {}, "spd": {}, "nochoice": set(), "my_rev": {}, "log": R.Log()}, notes=[], stall=[])
+                rocks_me=False, rocks_foe=False, foe_mega_used=False, need=None, **{**extras(), "hist": {}, "it_foe": {}, "ab_foe": {}, "nap": {}, "hit": {}, "used_me": {}, "used_foe": {}, "scr_me": {}, "scr_foe": {}, "spd": {}, "nochoice": set(), "my_rev": {}, "log": R.Log()}, notes=[], stall=[])
             self._enter_me(q[1], S); self._enter_foe(q[2], S); S["wx"] = None
             for m in sorted((S["sets"][S["active"]], self._foe(S)), key=lambda m: -m.stats["spe"]): self._weather(S, X.entry_weather(m, False))      # the slower one sets it last
             return
@@ -659,6 +717,8 @@ class Session:
         if len(hps) != 2: raise ValueError("Give two HP numbers: ours, then theirs")
         hx, hy = (float(h) / 100 for h in hps); self.gap = {}
         if not (0 <= hx <= 1 and 0 <= hy <= 1): raise ValueError("HP must be between 0 and 100")
+        TOLD = {"memissed": "me miss", "oppmissed": "opp miss", "mecrit": "me crit", "oppcrit": "opp crit", "meate": "me ate", "oppate": "opp ate"}; flag = {TOLD[tid(e)] for e in ext if tid(e) in TOLD}
+        ext = [f"{e.split()[0]} item none" if tid(e) in ("meate", "oppate") else e for e in ext if tid(e) not in TOLD or tid(e) in ("meate", "oppate")]
         pre = self._before(S); fa = S["foe_active"]; F = S["foe"][fa]; me0 = S["active"]; S["notes"] = []; mega = []; was = S["last"]
         t0 = {**{k: S[k] for k in ("wx", "tr", "tw_me", "tw_foe", "up_me", "up_foe")}, "b_me": dict(S["b_me"]), "b_foe": dict(S["b_foe"]), "st_me": S["st_me"].get(me0, ""), "st_foe": S["st_foe"].get(fa, ""), "item": S["it_foe"].get(fa)}
         def mv(t):
@@ -671,8 +731,20 @@ class Session:
         if S["foe_mega_used"]:
             for n, f in S["foe"].items():
                 if f["mega"] is None: f["mega"] = False
+        asleep = []
+        for k, n, t in (("me", me0, a), ("foe", fa, o)):               # asleep: did it wake up?
+            st = S["st_" + k].get(n, "")
+            if st not in X.ASLEEP or sw(t): continue
+            z = mv(t) if t not in ("-", "") else None; lost = S["nap"].get((k, n), 0); there = "foe" if k == "me" else "me"; h0 = S["me"][me0] if there == "me" else F["hp"]; h1 = hx if there == "me" else hy
+            swapped = sw(o if k == "me" else a); ok_ = z and tid(z["name"]) not in ("sleeptalk", "snore") and (lost > 0 or st == "frz") and (z["cat"] == "Status" or swapped or h1 < h0 - .004 or lost >= 2)
+            if ok_: S["st_" + k][n] = ""; S["nap"].pop((k, n), None); S["notes"].append(f"{n} woke up: it used {z['name']}")
+            else:
+                S["nap"][k, n] = lost + 1; asleep.append(k)
+                if z: S["notes"].append(f"{n} was asleep, so {z['name']} is not counted. If it acted, add: {'me' if k == 'me' else 'opp'} ok")
         told = None
         # learn from what they did, using the state BEFORE the turn
+        if "foe" in asleep: o = "-"
+        if "me" in asleep: a = "-"
         if o not in ("-", "") and not (S["up_foe"] and tid(o) == tid(S["up_foe"])):      # the second half of a two-turn move is not a choice
             form = foe_form(fa, F["mega"]); bench = {foe_form(n, f["mega"]): 1. for n, f in S["foe"].items() if n != fa and f["hp"] > 0}; slots = S["foe_left"] - 1 - len(bench)
             for n in S["unseen"]:
@@ -700,24 +772,32 @@ class Session:
         elif o not in ("-", ""): F["rev"].add(mv(o)["name"]); S["last"] = mv(o)["name"]
         for m in sorted(mega, key=lambda m: -m.stats["spe"]): self._weather(S, WEATHER.get(m.ability))      # Drought and co. on Mega Evolution
         did = lambda t: None if t in ("-", "") or sw(t) else mv(t)
+        start = {"me": S["me"][S["active"]], "foe": S["foe"][S["foe_active"]]["hp"]}      # HP when the attacks begin: after a switch and the hazards
         # somebody left in the middle of the turn (U-turn, Roar...): the typed HP is the newcomer's, 'out' is what the other one kept
         into, left, ext = self._left(ext); now = {"me": hx, "foe": hy}; late = []; foe0 = F["hp"]; quit_ = {}
         for k, n in into.items():
             old, n = (S["active"], self.ours(n)) if k == "me" else (S["foe_active"], self.theirs(n)); quit_[k] = old      # not always the one that started the turn: Golisopod can come in, be hit and leave again
             bag = S["me"] if k == "me" else {q: v["hp"] for q, v in S["foe"].items()}; h0 = bag[old]; into[k] = n
             if n == old: raise ValueError(f"{n} was already there")
-            left.setdefault(k, h0); m = S["sets"][n] if k == "me" else foe_mon(foe_form(n, None), (), S["it_foe"].get(n))
+            left.setdefault(k, h0); m = S["sets"][n] if k == "me" else foe_mon(foe_form(n, None), (), S["it_foe"].get(n), S["ab_foe"].get(n))
             h = X.enter_hazards(m, bag.get(n, 1.), "x", S["rocks_" + k], S["spikes_" + k], S["tspikes_" + k], effectiveness)[0]
             self.gap[k] = h0 - left[k]
             if left[k] >= h0 - .004 and now[k] < h - .03: late.append("foe" if k == "me" else "me")      # the newcomer took the hit: that move came after the change
         begun = self._two_turns(S, {"me": did(a), "foe": did(o)}, t0, now, me0, fa, into)
         hp_first = [left[k] if k in into else now[k] for k in ("me", "foe")]
-        self._side_effects(S, did(a) if "me" not in begun else None, did(o) if "foe" not in begun else None, *hp_first, me0, fa, [k for k in ("me", "foe") if k not in late])
+        self._side_effects(S, did(a) if "me" not in begun and "me miss" not in flag else None, did(o) if "foe" not in begun and "opp miss" not in flag else None, *hp_first, me0, fa, [k for k in ("me", "foe") if k not in late])
         for t, side, foe_side in ((a, "me", "foe"), (o, "foe", "me")):   # known side effects
             if t in ("-", "") or sw(t): continue
             m = mv(t); own, opp = S["b_" + side], S["b_" + foe_side]
-            for k, v in (m["selfBoost"] or {}).items(): own[k] = max(-6, min(6, own.get(k, 0) + v))
-            if m["cat"] == "Status" and m["boosts"]:
+            missed = ("me" if side == "me" else "opp") + " miss" in flag
+            if m["selfBoost"]:                                          # Draco Meteor...: only when it hits something
+                d = X.retyped(S["sets"][S["active"]], S["ty_me"]) if foe_side == "me" else X.retyped(self._foe(S), S["ty_foe"]); u = S["sets"][me0] if side == "me" else self._foe(S, fa); there = did(o if side == "me" else a)
+                none = damage(u, d, m["name"], t0["wx"]) <= 0 or there and tid(there["name"]) in X.PROTECT
+                blank = foe_side not in into and not S["sub_" + foe_side] and now[foe_side] >= start[foe_side] - .004 and now[foe_side] > 0 and not (there and (there["heal"] or there["drain"])) and did(t) and side not in begun
+                if not (none or missed or blank):
+                    for k, v in m["selfBoost"].items(): own[k] = max(-6, min(6, own.get(k, 0) + v))
+                elif not none and not missed: S["notes"].append(f"{m['name']} took no HP, so it missed and changed no stats. If it hit, add: {'me' if side == 'me' else 'opp'} " + " ".join(f"{k}{v:+d}" for k, v in m["selfBoost"].items()))
+            if m["cat"] == "Status" and m["boosts"] and not missed:
                 tgt = own if m["target"] in SELF else opp
                 for k, v in m["boosts"].items(): tgt[k] = max(-6, min(6, tgt.get(k, 0) + v))
             if tid(m["name"]) == "stealthrock": S["rocks_" + foe_side] = True
@@ -732,6 +812,20 @@ class Session:
                 for st, v in ch.items():
                     if any(e.lower().replace(" ", "").startswith(("me" if who == "me" else "opp") + st) for e in ext): continue
                     S["b_" + who][st] = max(-6, min(6, S["b_" + who].get(st, 0) + v)); S["notes"].append(f"{m['name']}: {S['active'] if who == 'me' else S['foe_active']} {st} {v:+d}")
+        for k, f, m in (("me", "foe", did(a)), ("foe", "me", did(o))):
+            if not m or m["cat"] == "Status" or k in begun or f in into or k in into or now[f] <= 0 or now[f] >= start[f] - .004 or S["sub_" + f]: continue
+            u, d = (S["sets"][me0], self._foe(S)) if k == "me" else (self._foe(S, fa), S["sets"][S["active"]]); n = S["foe_active" if f == "foe" else "active"]
+            if d.ability == "Disguise":
+                if f == "foe": S["ab_foe"][n] = X.BUSTED
+                else: S["sets"][n] = X.busted(d)
+                S["notes"].append(f"{n}'s Disguise is broken")
+            for st, v in react(d, m, move_type(u, m, S["wx"])).items():
+                if any(e.lower().replace(" ", "").startswith(("me" if f == "me" else "opp") + st) for e in ext): continue
+                S["b_" + f][st] = max(-6, min(6, S["b_" + f].get(st, 0) + v)); S["notes"].append(f"{n}: {st} {v:+d} ({d.ability}{'' if f == 'me' or S['ab_foe'].get(n) or len(species(n)['abilities']) < 2 else ', probably'})")
+            if f == "foe" and start[f] >= .99 and now[f] <= .02 and not m["multihit"] and (foe_in or t0["item"] is None):      # one hit, and 1% left
+                sash = item_odds(n).get("Focus Sash", 0.) if not d.mega else 0.; st_ = stats()["pokemon"].get(species(n)["name"], {}).get("abilities", {}).get("Sturdy", 0.)
+                if st_ > sash: S["ab_foe"][n] = "Sturdy"; S["notes"].append(f"{n} survived with 1%: Sturdy")
+                elif sash > 0: self._item(S, "foe", n, "", f"{n} survived with 1%: its Focus Sash is used")
         first = next((("me", "foe")[e.split()[1].lower() in ("opp", "they", "foe")] for e in ext if e.lower().startswith("first ") and len(e.split()) == 2), None); ext = [e for e in ext if not e.lower().startswith("first ")]
         self._order(S, did(a), did(o), sw(a) or sw(o), first, t0, now, into, late, me0, fa)
         if "me" in into: S["me"][quit_["me"]] = left["me"]; self._enter_me(into["me"], S); me_in = True
@@ -758,7 +852,7 @@ class Session:
                 t = " ".join(w[2:]); t = "" if tid(t) in ("none", "gone", "used") else t
                 if t and tid(t) not in ITEMS: raise ValueError(f"Unknown item '{t}'")
                 self._item(S, side, S["active" if side == "me" else "foe_active"], ITEMS[tid(t)]["name"] if t else "")
-            elif w[1].lower() in ("brn", "par", "tox", "psn", "slp", "frz", "ok"): S["st_" + side][S["active" if side == "me" else "foe_active"]] = {"ok": ""}.get(w[1].lower(), w[1].lower())
+            elif w[1].lower() in ("brn", "par", "tox", "psn", "slp", "frz", "ywn", "ok"): S["st_" + side][S["active" if side == "me" else "foe_active"]] = {"ok": ""}.get(w[1].lower(), w[1].lower())
             else:
                 import re; r = re.fullmatch(r"(atk|def|spa|spd|spe)([+-]\d)", w[1].lower())
                 if not r: raise ValueError(f"I don't understand '{e}'")
@@ -769,9 +863,9 @@ class Session:
             z = did(o) if late_side == "foe" else did(a) if late_side == "me" else None
             if z and z["cat"] == "Status" and z["boosts"] and z["target"] in SELF: S["b_" + late_side] = dict(z["boosts"])
         t = S["enc_foe"]; S["enc_foe"] = (t[0], t[1] - 1) if t and t[1] > 1 and S["foe_active"] == fa and hy > 0 and not any(tid(e) == "oppencnone" for e in ext) else None
-        if tid(a) == "encore" and S["foe_active"] == fa and hy > 0 and not sw(o) and not S["up_foe"] and not any(tid(e) == "oppencnone" for e in ext):
+        if tid(a) == "encore" and not t and S["foe_active"] == fa and hy > 0 and not sw(o) and not S["up_foe"] and not any(tid(e) == "oppencnone" for e in ext):
             z = was if ours_first or o in ("-", "") else mv(o)["name"]
-            if z and tid(z) not in ("encore", "struggle"): S["enc_foe"] = (z, 2 if not ours_first else 3); S["notes"].append(f"Encore: {fa} should be locked into {z}. If it was not, add: opp enc none")
+            if z and tid(z) not in ("encore", "struggle"): S["enc_foe"] = (z, 2 if ours_first else 3); S["notes"].append(f"Encore: {fa} should be locked into {z}. If it was not, add: opp enc none")
         S["me"][S["active"]], S["foe"][S["foe_active"]]["hp"] = hx, hy
         for side, n, m, h in (("me", S["active"], S["sets"][S["active"]], hx), ("foe", S["foe_active"], self._foe(S), hy)):      # Toxic Orb and Flame Orb
             z = X.ORB.get(tid(m.item or ""))
@@ -779,6 +873,11 @@ class Session:
         for side, n in (("me", S["active"]), ("foe", S["foe_active"])): S["tox_" + side] = S["tox_" + side] + 1 if S["st_" + side].get(n) == "tox" else 0
         S["wxt"] = max(0, S["wxt"] - 1); S["wx"] = S["wx"] if S["wxt"] else None
         for k in ("tr", "tw_me", "tw_foe"): S[k] = max(0, S[k] - 1)
+        for k, n0, n in (("me", me0, S["active"]), ("foe", fa, S["foe_active"])):      # Yawn: asleep at the end of the next turn, unless it left
+            if n == n0 and t0["st_" + k] == "ywn" and S["st_" + k].get(n) == "ywn" and (hx if k == "me" else hy) > 0: S["st_" + k][n] = "slp"; S["nap"].pop((k, n), None); S["notes"].append(f"{n} fell asleep (Yawn). It loses one or two turns. If it did not, choose Healthy")
+            if n == n0 and k not in asleep and t0["st_" + k] not in X.ASLEEP and S["st_" + k].get(n) in X.ASLEEP: S["nap"].pop((k, n), None)
+        for k, n in list(S["nap"]):
+            if S["st_" + k].get(n, "") not in X.ASLEEP: S["nap"].pop((k, n))
         for k in ("scr_me", "scr_foe"): S[k] = {q: n - 1 for q, n in S[k].items() if n > 1}
         for k, n, m in (("me", me0, did(a)), ("foe", fa, did(o))):      # every move has a limited number of uses; the second half of a two-turn move is free
             if m and t0["up_" + k] != m["name"]: u = S["used_" + k].setdefault(n, {}); u[m["name"]] = u.get(m["name"], 0) + 1
@@ -786,7 +885,7 @@ class Session:
         S["loop"] = S["loop"] + 1 if z and z["cat"] == "Status" and z["heal"] and same and hx - hy <= pre["hx"] - pre["hy"] + .05 and hy > pre["hy"] - .03 else 0      # we healed, and nothing got better
         z2 = did(o); up = lambda m, ks: bool(m and m["cat"] == "Status" and m["boosts"] and m["target"] in SELF and any(m["boosts"].get(q, 0) > 0 for q in ks))
         S["stuck"] = 0 if not same or z and not up(z, ("atk", "spa")) else S["stuck"] + 1 if z and (up(z, ("atk",)) and up(z2, ("def",)) or up(z, ("spa",)) and up(z2, ("spd",))) else S["stuck"]      # they answered our boost with the opposite one
-        if same and not into: self._weigh(S, pre, did(a), did(o), hx, hy)
+        if not into: self._weigh(S, pre, did(a), did(o), hx, hy, start, first, flag, me_in, foe_in, me0, fa)
         if hx <= 0: S["up_me"] = None
         if hy <= 0: S["up_foe"] = None
         S["my_entry"], S["foe_entry"] = me_in, foe_in                # just came in: Fake Out works on its next turn
@@ -813,23 +912,54 @@ class Session:
     def _before(S):
         a, f = S["active"], S["foe_active"]; x, y = X.retyped(S["sets"][a], S["ty_me"]), X.retyped(assumed(S, f), S["ty_foe"])
         return dict(x=x, y=y, hx=S["me"][a], hy=S["foe"][f]["hp"], bx={**S["b_me"], **screens(S, "me")}, by={**S["b_foe"], **screens(S, "foe")}, sx=S["st_me"].get(a, ""), sy=S["st_foe"].get(f, ""), wx=S["wx"], sub=(S["sub_me"], S["sub_foe"]), item=S["it_foe"].get(f), mega=S["foe"][f]["mega"], up=S["up_me"] or S["up_foe"])
-    def _weigh(self, S, t, a, o, hx, hy):
-        """a clean hit tells how much damage they really take and do: only hits with nothing else that moves the HP"""
-        f = S["foe_active"]; y = X.retyped(assumed(S, f), S["ty_foe"]); own = lambda m: m and (m["heal"] or m["drain"] or m["recoil"] or m["crash"] or m["selfdestruct"] or tid(m["name"]) in ("substitute", "painsplit", "strengthsap", "wish", "bellydrum", "curse", "endeavor"))
-        if t["wx"] == "Sand" or S["wx"] != t["wx"] or t["up"] or any(m and (tid(m["name"]) in X.PROTECT or m["charge"]) for m in (a, o)): return
-        def hit(m, x, d, h0, h1, ha, bx, by, burn, sub, bad, item):
-            """real / expected damage of m, or None"""
-            it = tid(item or "")
-            if not m or m["cat"] == "Status" or m["damage"] or m["multihit"] or m["name"] in ("Triple Axel", "Super Fang", "Ruination", "Nature's Madness", "Knock Off") or sub or bad or h1 <= .02 or x.ability in X.LIBERO or d.ability == "Disguise" or it in ("sitrusberry", "oranberry"): return None
-            e = damage(x, d, m["name"], t["wx"], max(ha, .01), h0, burn, boosts={**bx, **{"d_" + k: v for k, v in by.items()}}) / d.stats["hp"]; real = h0 - h1 + (1 / 16 if it == "leftovers" else 0)
-            if d.ability in ("Multiscale", "Shadow Shield") and h0 >= 1 and own(o if d is not y else a): return None
-            return real / e if e >= .06 and real >= .04 and .3 < real / e < 2.6 else None
-        r = hit(a, t["x"], y, t["hy"], hy, t["hx"], t["bx"], t["by"], t["sx"] == "brn", t["sub"][1], t["sy"] or own(o) or o and o["cat"] == "Status" and (o["boosts"] or tid(o["name"]) in SCREEN), t["item"] if t["item"] is not None else y.item)
-        real_form = not t["x"].mega or S["me_mega"] == S["active"]      # our Mega Stone has not been used: other stats
-        if r and real_form and S["it_foe"].get(f) == t["item"]: S["hit"].setdefault(f, {}).setdefault("takes " + ("phys" if a["cat"] == "Physical" else "spec"), []).append(r)
-        x = S["sets"][S["active"]]; ib = tid(t["x"].item or "")
-        r = hit(o, y, t["x"], t["hx"], hx, t["hy"], t["by"], t["bx"], t["sy"] == "brn", t["sub"][0], t["sx"] or own(a) or ib == "lifeorb" or a and (a["boosts"] or "contact" in a["flags"] and (y.ability in X.ROUGH or tid(y.item or "") == "rockyhelmet")), t["x"].item)
-        if r and real_form: S["hit"].setdefault(f, {}).setdefault("does " + ("phys" if o["cat"] == "Physical" else "spec"), []).append(r)
+    def _weigh(self, S, t, a, o, hx, hy, start, first, flag, me_in, foe_in, me0, fa):
+        """what a hit says about how much damage they really take and do. Everything else that moved the HP is taken out first: healing,
+        draining, berries, sand, status, a critical hit. A hit that cannot be separated from the rest says nothing; one that knocks out says 'at least'"""
+        f = S["foe_active"]; wx = t["wx"]; NO = ("substitute", "painsplit", "strengthsap", "wish", "bellydrum", "curse", "endeavor", "rest", "leechseed")
+        if S["wx"] != wx and S["wx"] or t["up"] or any(m and (tid(m["name"]) in X.PROTECT or m["charge"]) for m in (a, o)): return
+        x = t["x"] if not me_in else S["sets"][S["active"]]; y = t["y"] if not foe_in else assumed(S, f); real_form = lambda n: not S["sets"][n].mega or S["me_mega"] == n      # our Mega Stone has not been used: other stats
+        bx, by = t["bx"] if not me_in else screens(S, "me"), t["by"] if not foe_in else screens(S, "foe"); sx, sy = (S["st_me"].get(S["active"], "") if me_in else t["sx"]), (S["st_foe"].get(f, "") if foe_in else t["sy"]); H0 = {"me": start["me"], "foe": start["foe"]}; H1 = {"me": hx, "foe": hy}
+        def hit(k, m, u, d, burn, z):
+            """(real / expected, exact?) for the move m of side k on Pokemon d, whose own move this turn is z"""
+            j = "foe" if k == "me" else "me"; h0, h1 = H0[j], H1[j]; tag = "me" if k == "me" else "opp"; that = "opp" if k == "me" else "me"; it = tid(d.item or ""); hist = None
+            if not m or m["cat"] == "Status" or m["damage"] or m["multihit"] or m["name"] in ("Triple Axel", "Super Fang", "Ruination", "Nature's Madness") or f"{tag} miss" in flag or t["sub"][j == "foe"] or d.ability in ("Disguise", X.BUSTED, *X.LIBERO): return None
+            if z and (tid(z["name"]) in NO or z["recoil"] or z["crash"] or z["selfdestruct"]) or it == "lifeorb" and z and z["cat"] != "Status": return None
+            if m["name"] == "Knock Off" and (d.mega or S["it_foe"].get(f) == "" or j == "me"): return None
+            if z and "contact" in z["flags"] and z["cat"] != "Status" and (u.ability in X.ROUGH or tid(u.item or "") == "rockyhelmet"): return None
+            ours = first == k if first else None                         # did this attack come first?
+            U, B = (X.retyped(u, X.type_after(u, m["name"], wx)), (bx, by) if k == "me" else (by, bx)); own, his = dict(B[0]), dict(B[1])
+            if z and z["cat"] == "Status":
+                if tid(z["name"]) in SCREEN and ours is not True: return None
+                if z["boosts"] and z["target"] in SELF:
+                    key_ = "def" if m["cat"] == "Physical" else "spd"
+                    if z["boosts"].get(m["defStat"] or key_):
+                        if ours is None: return None
+                        if not ours:
+                            for s, v in z["boosts"].items(): his[s] = max(-6, min(6, his.get(s, 0) + v))
+            e = damage(U, d, m["name"], wx, max(H0[k], .01), h0, burn, boosts={**own, **{"d_" + s: v for s, v in his.items()}, **({"d_ill": 1} if (sy if j == "foe" else sx) not in ("", "ywn") else {})}) / d.stats["hp"] * (1.5 if f"{tag} crit" in flag else 1)
+            if e < .06: return None
+            if h1 <= 0:                                                  # it fainted: the hit did at least what was left. Only news if we expected less
+                return (h0 / e, False) if h0 / e > 1.08 and not z_drains(z) and (sy if j == "foe" else sx) in ("", "ywn") and wx != "Sand" else None
+            if h1 <= .02: return None
+            st = sy if j == "foe" else sx; gain = -X.residual(d, "" if st == "ywn" else st, S["tox_" + j], wx)
+            if st == "tox": return None
+            q = heals(z, wx) if z and z["heal"] and z["cat"] == "Status" else 0.
+            if q:
+                if ours is None and h0 + q > 1: return None              # healed up to 100% before or after the hit: we cannot know
+                if ours is False: q = min(1, h0 + q) - h0
+                elif h1 >= .995: return None
+            if z_drains(z): q += max(0., H0[k] - H1[k]) * u.stats["hp"] / d.stats["hp"] * z["drain"][0] / z["drain"][1]
+            if f"{that} ate" in flag or it == "sitrusberry" and tid((self._foe(S, f) if j == "foe" else S["sets"][S["active"]]).item or "") != "sitrusberry": q += .25
+            elif it == "sitrusberry" and h1 <= .75 and h0 - e * 1.2 <= .5: return None      # it may have eaten it
+            real = h0 - h1 + q + gain; r = real / e
+            return (r, True) if real >= .04 and .3 < r < 2.6 else None
+        z_drains = lambda z: bool(z and z["drain"])
+        r = hit("me", a, x, y, t["sx"] == "brn", o if not foe_in else None) if not me_in and real_form(me0) else None
+        put = lambda k, m, r: S["hit"].setdefault(f, {}).setdefault(f"{k} " + ("phys" if m["cat"] == "Physical" else "spec"), []).append(r[0] if r[1] else ("ge", r[0]))
+        same_item = foe_in or S["it_foe"].get(f) == t["item"] or tid(y.item or "") not in ("assaultvest", "choiceband", "choicespecs", "lifeorb")
+        if r and same_item: put("takes", a, r)
+        r = hit("foe", o, y, x, t["sy"] == "brn", a if not me_in else None) if not foe_in and real_form(S["active"]) else None
+        if r and same_item: put("does", o, r)
     def _two_turns(self, S, act, old, now, me0, fa, into):
         """Dig, Fly, Phantom Force, Solar Beam...: which sides only started one this turn -> set of sides"""
         begun = set(); here = {"me": S["active"] == me0, "foe": S["foe_active"] == fa}; hp0 = {"me": S["me"][me0], "foe": S["foe"][fa]["hp"]}
@@ -897,7 +1027,10 @@ class Session:
         if S["up_me"]: out.insert(0, f"{n} is in the middle of {S['up_me']}: it can only finish it")
         if S["sub_foe"]: out.append(f"{f} is behind a Substitute: status moves fail, sound moves go through")
         if y.ability == "Poison Heal" and not S["st_foe"].get(f): out.append(f"{f} may have Poison Heal: poisoning it could help it")
-        z = S["my_last"]; can = [m for m, _, hi in hits(S) if hi > 0]
+        z = S["my_last"]; T_ = hits(S); can = [m for m, _, hi in T_ if hi > 0]; h = F[f]["hp"]; p1 = self.speed()["p"]; first_ = lambda m: priority(x, MOVES[tid(m)], S["me"][n]) > 0 or p1 >= 95
+        may = X.choice(x) and z; sure = [m for m, lo, _ in T_ if lo >= h and MOVES[tid(m)]["acc"] >= 100 and tid(m) not in ("suckerpunch", "thunderclap", "firstimpression", "fakeout") and (not may or m == z)]
+        if h >= .99 and not y.mega and (tid(y.item or "") == "focussash" or item_odds(y.name).get("Focus Sash", 0.) > .1 and S["it_foe"].get(f) is None or stats()["pokemon"].get(y.name, {}).get("abilities", {}).get("Sturdy", 0.) > .1): sure = []
+        if sure: q = [m for m in sure if first_(m)]; out.append(f"Sure KO if {f} stays in: " + (f"{', '.join(q)} (moves first)" if q else f"{', '.join(sure)}, if we get to move"))
         if X.choice(x) and z: out.insert(0, f"{n} is locked into {z} ({x.item})" + ("" if z in can or MOVES[tid(z)]["cat"] == "Status" else f", and it does 0 damage to {f}: only a switch helps"))
         touch = [m for m in x.moves if "contact" in MOVES[tid(m)]["flags"]]; cost = X.ROUGH.get(y.ability, 0) + (1 / 6 if tid(y.item or "") == "rockyhelmet" else 0)
         why = " + ".join(t for t in (y.ability if y.ability in X.ROUGH else "", ("" if f in S["it_foe"] else "probable ") + "Rocky Helmet" if tid(y.item or "") == "rockyhelmet" else "") if t)

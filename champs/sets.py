@@ -19,13 +19,26 @@ def stats():
 SEEN = None           # {pokemon: {"n": appearances, "items": {item: times it showed}}}, learned from replays
 SHOWS = {"leftovers", "toxicorb", "flameorb", "airballoon", "lifeorb"}         # items that always show themselves
 
+HIDDEN = None         # {pokemon: {item: share}} for items newer than the usage stats, estimated from damage (hidden.py)
+
+def set_hidden(d):
+    global HIDDEN
+    HIDDEN = d or {}; infer_sets.cache_clear(); item_odds.cache_clear()
+
 def set_seen(d):
     global SEEN
     SEEN = d; infer_sets.cache_clear(); item_odds.cache_clear()
 
 @lru_cache(maxsize=None)
 def item_odds(name):
-    """{item: P(it holds it)}: what replays showed, and the usage stats for the part that stays hidden"""
+    """{item: P(it holds it)}: what replays showed, the usage stats for the part that stays hidden, and the newest items, which those stats do not list"""
+    global HIDDEN
+    if HIDDEN is None: p = DATA / "hidden_items.json"; HIDDEN = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+    d = _known_odds(name); new = {i: p for i, p in HIDDEN.get(name, {}).items() if i not in stats()["pokemon"].get(name, {}).get("items", {})}
+    if not new: return d
+    left = max(0., 1 - sum(new.values())); out = {**{i: p * left for i, p in d.items() if i not in new}, **new}; return dict(sorted(out.items(), key=lambda q: -q[1]))
+
+def _known_odds(name):
     global SEEN
     if SEEN is None: p = DATA / "seen_items.json"; SEEN = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
     st = stats()["pokemon"].get(name, {}).get("items", {}); z = SEEN.get(name)

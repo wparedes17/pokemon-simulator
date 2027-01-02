@@ -55,7 +55,7 @@ async function open(f, m) {
 /* ---------- turn form ---------- */
 const mon = (side, n) => st.sides[side].mons.find(m => m.name === n);
 const slotName = i => fmt === "doubles" ? (i ? "Right" : "Left") : "";
-function blank(side, name) { return { name, kind: null, what: "", target: null, mega: false, into: "", out: null, item: null, st: null, boosts: {}, hp: {}, points: side === 0 }; }
+function blank(side, name) { return { name, kind: null, what: "", target: null, mega: false, into: "", out: null, item: null, st: null, missed: false, crit: false, ate: false, boosts: {}, hp: {}, points: side === 0 }; }
 function newForm(s) { return { ours: s.sides[0].act.map(n => blank(0, n)), theirs: s.sides[1].act.map(n => blank(1, n)), field: {}, first: null }; }
 const halfway = side => fmt !== "doubles" && st.field ? st.field[side ? "up_opp" : "up_me"] : null;       // the two-turn move it is in the middle of
 const first = a => a.kind === "switch" ? a.what || a.name : a.name;       // who was hit this turn
@@ -107,7 +107,7 @@ function hpRow(side, a, gone) {
 }
 function itemRow(side, a, set) {
   const m = mon(side, endOf(a)) || {}, list = side ? m.items || [] : [], odd = a.item && !list.includes(a.item);
-  return h("div", { class: "row" }, h("span", { class: "sub" }, "Item"), pick("No news", a.item === null, set({ item: null })), pick("Used or lost", a.item === "", set({ item: "" })), list.map(n => pick(n, a.item === n, set({ item: n }))),
+  return h("div", { class: "row" }, h("span", { class: "sub" }, "Item"), pick("No news", a.item === null, set({ item: null })), pick("Used or lost", a.item === "", set({ item: "", ate: false })), list.map(n => pick(n, a.item === n, set({ item: n }))),
     h("input", { list: "items", placeholder: "Another item...", "aria-label": `Item of ${endOf(a)}`, value: odd ? a.item : "", onchange: e => { a.item = e.target.value.trim() || null; render(); } }));
 }
 function slotForm(side, a, i) {
@@ -134,13 +134,15 @@ function slotForm(side, a, i) {
   const two = !dbl && a.kind === "move" && info.charges && a.what in info.charges;
   if (two) rows.push(h("div", { class: "pivot dim" }, halfway(side) === a.what ? `Turn 2 of 2: ${a.what} hits now. Type the HP after the hit.`
     : `Turn 1 of 2: ${info.charges[a.what] ? `${a.name} disappears and does no damage yet` : `${a.name} is charging`}. Save this turn as it is; the next turn fills in ${a.what} again.`));
+  if (!dbl) rows.push(h("div", { class: "row" }, h("span", { class: "sub" }, "What happened"),      // so that the tool reads the damage right
+    a.kind === "move" && [pick("It missed", a.missed, set({ missed: !a.missed, crit: false })), pick("Critical hit", a.crit, set({ crit: !a.crit, missed: false }))], pick(`${endOf(a)} ate its Sitrus Berry`, a.ate, set({ ate: !a.ate, item: null }))));
   if (leaves(a)) rows.push(hpRow(side, a, true));
   rows.push(hpRow(side, a));
   const extra = a.into && !quick && !exit || a.item !== null || a.st !== null || Object.values(a.boosts).some(Boolean);
   rows.push(h("details", { open: a.open || !!extra, ontoggle: e => { a.open = e.target.open; } }, h("summary", { class: "dim" }, dbl ? "Status, stat changes, forced out" : "Status, item, stat changes, forced out"),
     a.kind && !quick && !exit && again.length > 0 && cameIn(a.kind === "switch" ? "Left again" : "Came in", a.kind === "switch" ? `if ${a.what} left in the same turn: who came in?` : "after Roar, Eject Button..."),
     !dbl && itemRow(side, a, set),
-    h("div", { class: "row" }, h("span", { class: "sub" }, "Status"), [[null, "No change"], ["", "Healthy"], ["brn", "Burn"], ["par", "Paralysis"], ["psn", "Poison"], ["tox", "Bad poison (Toxic)"], ["slp", "Sleep"], ["frz", "Freeze"]].filter(([k]) => !dbl || k !== "tox").map(([k, t]) => pick(t, a.st === k, set({ st: k })))),
+    h("div", { class: "row" }, h("span", { class: "sub" }, "Status"), [[null, "No change"], ["", "Healthy"], ["brn", "Burn"], ["par", "Paralysis"], ["psn", "Poison"], ["tox", "Bad poison (Toxic)"], ["slp", "Sleep"], ["frz", "Freeze"], ["ywn", "Drowsy (Yawn)"]].filter(([k]) => !dbl || k !== "tox" && k !== "ywn").map(([k, t]) => pick(t, a.st === k, set({ st: k })))),
     h("div", { class: "row" }, h("span", { class: "sub" }, "Stats"), ["atk", "def", "spa", "spd", "spe"].map(k => h("span", { class: "seg" },
       btn("-", () => { a.boosts[k] = Math.max(-6, (a.boosts[k] || 0) - 1); render(); }, { "aria-label": `${k} down` }), h("span", { class: "tag" }, `${k} ${signed(a.boosts[k] || 0)}`), btn("+", () => { a.boosts[k] = Math.min(6, (a.boosts[k] || 0) + 1); render(); }, { "aria-label": `${k} up` })))),
     h("p", { class: "dim" }, "Moves like Swords Dance and abilities like Intimidate are counted for you. Add what the game showed and the tool did not, for example a Gunk Shot that poisoned.")));
@@ -167,7 +169,7 @@ function sendTurn() {
   const out = side => form[side ? "theirs" : "ours"].map(a => {
     if (!a.name) return { kind: "none" };
     const o = hpOf(side, a);
-    return { kind: a.kind, what: a.what, target: a.target, mega: a.mega, into: a.into, out: leaves(a) ? (o => a.points ? { cur: o.cur, max: o.max } : { pct: o.pct })(outOf(side, a)) : null, item: a.item, st: a.st, boosts: a.boosts, hp: a.points ? { cur: o.cur, max: o.max } : { pct: o.pct } };
+    return { kind: a.kind, what: a.what, target: a.target, mega: a.mega, into: a.into, out: leaves(a) ? (o => a.points ? { cur: o.cur, max: o.max } : { pct: o.pct })(outOf(side, a)) : null, item: a.ate ? null : a.item, st: a.st, missed: a.kind === "move" && a.missed, crit: a.kind === "move" && a.crit, ate: a.ate, boosts: a.boosts, hp: a.points ? { cur: o.cur, max: o.max } : { pct: o.pct } };
   });
   act("turn", { ours: out(0), theirs: out(1), field: form.field, first: form.ours[0].kind === "move" && form.theirs[0].kind === "move" ? form.first : null });
 }

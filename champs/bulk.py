@@ -34,7 +34,10 @@ def factor(m, side, kind, seen, known=False):
     """estimate of real / expected after the hits `seen` = (ratio, ...); 1 without any"""
     if not seen: return 1.
     p = prior(m, side, kind, known).copy()
-    for q in seen: d = np.log(min(max(q, .2), 3.)) - G; p *= .93 * _n(d, ROLL) + .04 * _n(d - np.log(1.5), ROLL) + .03 * .8
+    for q in seen:
+        if isinstance(q, tuple):                                        # it knocked out: the real damage was at least this
+            d = (G - np.log(min(max(q[1], .2), 3.))) / ROLL; p *= .93 / (1 + np.exp(-1.7 * d)) + .04 / (1 + np.exp(-1.7 * (d + np.log(1.5) / ROLL))) + .03 * .8; continue
+        d = np.log(min(max(q, .2), 3.)) - G; p *= .93 * _n(d, ROLL) + .04 * _n(d - np.log(1.5), ROLL) + .03 * .8
     return float(np.exp(p @ G / p.sum()))
 
 def adjust(base, m, ev, known=False):

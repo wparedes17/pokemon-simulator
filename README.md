@@ -79,7 +79,11 @@ Every command has a Doubles version: add `doubles` after `champs`. Data lives in
 - **Stronger players:** replays rated 1250 or more count four times in training.
 - **Memory** (`memory.py`, Singles): the model remembers the match: what each Pokémon did the last times it faced the same one of ours, the last actions of both sides and the moves we have shown. It expects them to bring in whoever resists our most obvious move.
 - **Healing, boosts and screens** (Singles): healing is predicted from the HP they have left. The tool sees when healing or boosting leads nowhere, counts how many uses each move has left, and halves damage behind Reflect, Light Screen and Aurora Veil. Correct screens on the page or with `screens opp none`.
-- **Real bulk** (`bulk.py`, Singles): the damage you type shows how bulky and strong each of theirs really is, and the next estimates follow.
+- **Real bulk** (`bulk.py`, Singles): the damage you type shows how bulky and strong each of theirs really is, from the first hit on, and the next estimates follow. Healing, draining moves, sand, burns, berries, screens and critical hits are taken out first. A hit that knocks out counts as "at least this much". Tell the page when a move **missed**, was a **critical hit**, or a **Sitrus Berry** was eaten (terminal: `me missed`, `opp crit`, `opp ate`).
+- **Several likely items** (Singles): until a hit or the game tells more, the advice is an average over the items it probably holds. Focus Sash and Sturdy count with their real chance, and a KO that depends on the damage roll counts as a chance.
+- **New items** (`hidden.py`): the usage stats are a month old, so they miss new items. `train` estimates how often each Pokémon holds Choice Band, Choice Specs or Assault Vest from the damage in the replays (`data/hidden_items.json`).
+- **What an attack would do** (Singles): the opponent model learned from replays that people rarely use an attack that does nothing, and often use a priority move that knocks out or First Impression when they have just come in.
+- **Sleep and Yawn** (Singles): sleep costs one or two turns in Champions. After Yawn the tool warns that the target falls asleep at the end of the next turn unless it leaves.
 - **Entry hazards:** the damage is taken off as soon as somebody comes in, also after a KO, and the HP box is filled in with it.
 - **Haze and Encore:** Haze clears the stat changes of both sides. After our Encore, the tool expects the same move again; if it failed or ended, correct it on the page (or type `opp enc none`).
 
@@ -87,12 +91,12 @@ Every command has a Doubles version: add `doubles` after `champs`. Data lives in
 
 ## Known limits
 - Doubles does not use the Singles side effects yet: no secondary effects, growing Toxic damage, Poison Heal, Libero, item tracking, Choice-lock planning, learned Speed or two-turn moves.
-- The 1v1 engine only trades attacks. It undervalues hazards, Yawn, stall and setup (for example Hippowdon and Toxapex). Use `--must` for those.
+- The 1v1 engine only trades attacks. It undervalues hazards, stall and setup (for example Hippowdon and Toxapex). Use `--must` for those.
 - Showdown players are not the in-game ladder.
-- `play` looks two turns ahead in Singles (one in Doubles) and then estimates the rest of the fight. In 1500 simulated battles it won 70.5%, against 67.8% for the version before; people are harder.
+- `play` looks two turns ahead in Singles (one in Doubles) and then estimates the rest of the fight. In 5000 simulated battles version "2026-12-30 seen" won 72.6%, against 71.1% for the version before (difference +1.5, 95% range +0.4 to +2.6); people are harder.
 
 ## Tests
-`tests/check_ui.py singles`, `tests/check_ui.py doubles`, `tests/check_ui.py hp`, `tests/check_effects.py`, `tests/check_items.py`, `tests/check_turns.py`, `tests/check_memory.py`, `tests/check_plans.py`, `tests/check_exit.py`, `tests/check_score.py` and `tests/check_updater.py` need nothing else. `tests/check_speed.py` measures the Speed predictions and needs the downloaded replays.
+`tests/check_ui.py singles`, `tests/check_ui.py doubles`, `tests/check_ui.py hp`, `tests/check_effects.py`, `tests/check_items.py`, `tests/check_turns.py`, `tests/check_memory.py`, `tests/check_plans.py`, `tests/check_exit.py`, `tests/check_seen.py`, `tests/check_score.py` and `tests/check_updater.py` need nothing else. `tests/check_speed.py` measures the Speed predictions and needs the downloaded replays.
 
 The others need Node, a built pokemon-showdown checkout and @smogon/calc: `tests/check_damage.py`, `tests/make_jobs.py` + `tests/simulate.js`
 
