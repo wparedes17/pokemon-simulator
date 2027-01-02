@@ -39,6 +39,13 @@ x = advice(s); s.say("Draco Meteor / Earthquake / 100 66"); ok(s.S["st_me"]["Dra
 s.say("- / Earthquake / 100 72"); ok(s.S["nap"] == {("me", "Dragonite-Mega"): 2}, "two turns lost"); y = advice(s); ok(max(y.values()) - min(y.values()) > .1, "it acts next turn, so its moves differ again"); s.say("Draco Meteor / Earthquake / 100 5"); ok(not s.S["st_me"]["Dragonite-Mega"] and s.S["b_me"] == {"spa": -2}, "awake")
 s = match(H, P, "Hippowdon", "Flamethrower / Yawn / 100 78 / me mega", "switch Primarina / Earthquake / 50 78", "switch Dragonite / Earthquake / 100 78"); ok(not s.S["st_me"].get("Dragonite-Mega"), "leaving cures it")
 s = match(H, P, "Hippowdon", "Flamethrower / Yawn / 100 78 / me mega"); r = only(s, "attack", "Earthquake"); s.S["st_me"] = {}; q = only(s, "attack", "Earthquake"); ok(r["Flamethrower"] < q["Flamethrower"] - .03, "staying while drowsy costs something")
+# --- Encore: three moves of the target, and a second one fails while it lasts
+E = "Latias,Heatran,Mawile,Hippowdon,Archaludon,Mimikyu"; Q = "Primarina,Cinderace,Dragonite-Mega"
+s = match(E, Q, "Latias", "Encore / Recover / 88 100 / first opp"); ok(s.S["enc_foe"] == ("Recover", 3), "it had moved: three more turns"); x = advice(s); ok("Encore" not in x, f"not twice in a row {x}")
+s.say("Encore / Recover / 88 100 / first opp"); ok(s.S["enc_foe"] == ("Recover", 2), "a second Encore does not make it longer")
+s.say("Moonblast / Recover / 88 90"); s.say("Moonblast / Recover / 88 90"); ok(s.S["enc_foe"] is None and "Encore" in advice(s), "over: it is an option again")
+s = match(E, Q, "Latias", "Moonblast / Recover / 88 90", "Encore / Recover / 88 100 / first me"); ok(s.S["enc_foe"] == ("Recover", 2), "it had not moved yet: two more turns")
+s.say("Moonblast / switch Mawile / 88 60"); ok(s.S["enc_foe"] is None, "leaving ends it")
 # --- abilities
 s = match(O, "Primarina,Cinderace,Dragonite-Mega", "Mimikyu", "- / Swords Dance / 100 90"); ok(s._foe(s.S).ability == "Disguise", "chip damage does not break it"); s.say("Sparkling Aria / Swords Dance / 100 78"); ok(s._foe(s.S).ability == X.BUSTED, "a hit does")
 s = match(O, P, "Archaludon", "Draco Meteor / Draco Meteor / 19 1 / me mega, first me"); ok(s.S["ab_foe"].get("Archaludon") == "Sturdy", "1% left: Sturdy")

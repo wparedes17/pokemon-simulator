@@ -263,9 +263,9 @@ def _decide(S, md, bring=None, foe=None, deep=False, few=None):
             if n_ == "stealthrock": T["rocks_" + side] = True
             elif n_ == "spikes": T["spikes_" + side] = min(3, S["spikes_" + side] + 1)
         t = S["enc_foe"]; T["enc_foe"] = (t[0], t[1] - 1) if t and t[1] > 1 and held else None
-        if kind == "move" and tid(what) == "encore" and held and not ay:
+        if kind == "move" and tid(what) == "encore" and held and not ay and not S["enc_foe"]:      # on a target that is already locked it fails
             z = ow if ok != "switch" and order != "me" else S["last"]
-            if z and tid(z) not in ("encore", "struggle"): T["enc_foe"] = (z, 2)
+            if z and tid(z) not in ("encore", "struggle"): T["enc_foe"] = (z, 2 if order == "me" else 3)      # three of its moves, counting the one of this turn if it was still to come
         h = list(S["hist"].get(fa, (0, 0, 0, 0))); B.remember(h, ok); T["hist"] = {**S["hist"], fa: h}
         if S["log"]:
             q = S["log"].copy(); q.turn += 1; q.add("foe", form, act, R.kind(ok, ow)); q.add("me", act, form, 3 if kind == "switch" else R.kind("status" if MOVES[tid(what)]["cat"] == "Status" else "attack", what)); T["log"] = q
@@ -472,6 +472,7 @@ def _decide(S, md, bring=None, foe=None, deep=False, few=None):
     if X.choice(me) and S["my_last"] in moves: moves = [S["my_last"]]
     moves = [m for m in moves if m not in S.get("disabled", ())] or moves
     moves = [m for m in moves if S["used_me"].get(act, {}).get(m, 0) < MOVES[tid(m)]["pp"]] or moves      # no uses left
+    if S["enc_foe"]: moves = [m for m in moves if tid(m) != "encore"] or moves      # a second Encore always fails, also if they switch
     if upx: moves = [S["up_me"]]
     opts = [("move", m) for m in moves] + [("switch", n) for n in mine if not upx]
     def value(k, w, deep=False):
@@ -862,9 +863,9 @@ class Session:
             z = did(o) if late_side == "foe" else did(a) if late_side == "me" else None
             if z and z["cat"] == "Status" and z["boosts"] and z["target"] in SELF: S["b_" + late_side] = dict(z["boosts"])
         t = S["enc_foe"]; S["enc_foe"] = (t[0], t[1] - 1) if t and t[1] > 1 and S["foe_active"] == fa and hy > 0 and not any(tid(e) == "oppencnone" for e in ext) else None
-        if tid(a) == "encore" and S["foe_active"] == fa and hy > 0 and not sw(o) and not S["up_foe"] and not any(tid(e) == "oppencnone" for e in ext):
+        if tid(a) == "encore" and not t and S["foe_active"] == fa and hy > 0 and not sw(o) and not S["up_foe"] and not any(tid(e) == "oppencnone" for e in ext):
             z = was if ours_first or o in ("-", "") else mv(o)["name"]
-            if z and tid(z) not in ("encore", "struggle"): S["enc_foe"] = (z, 2 if not ours_first else 3); S["notes"].append(f"Encore: {fa} should be locked into {z}. If it was not, add: opp enc none")
+            if z and tid(z) not in ("encore", "struggle"): S["enc_foe"] = (z, 2 if ours_first else 3); S["notes"].append(f"Encore: {fa} should be locked into {z}. If it was not, add: opp enc none")
         S["me"][S["active"]], S["foe"][S["foe_active"]]["hp"] = hx, hy
         for side, n, m, h in (("me", S["active"], S["sets"][S["active"]], hx), ("foe", S["foe_active"], self._foe(S), hy)):      # Toxic Orb and Flame Orb
             z = X.ORB.get(tid(m.item or ""))
