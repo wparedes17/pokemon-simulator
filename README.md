@@ -52,7 +52,8 @@ Every command has a Doubles version: add `doubles` after `champs`. Data lives in
 
 - **Engine** (`doubles.py`): plays out full 2v2 turns: spread damage, Protect, Fake Out, redirection, Tailwind, Trick Room, weather, terrain, Intimidate, Helping Hand, screens, guards and pivots.
 - **Decision:** tries our action pairs against the most likely pairs of theirs, one turn ahead.
-- **Battle model** (`doubles_model.py`): per opposing Pokémon, attack / status / protect / switch, then move, target and switch.
+- **Battle model** (`doubles_model.py`): per opposing Pokémon, attack / status / protect / switch, then move, target and switch. Moves of a Pokémon that has just come in are counted apart, because Fake Out only works then.
+- **Mega or not**: both are tried every turn. Before it Mega Evolves a Pokémon keeps its normal stats and ability, so Dragonite with Inner Focus can use Tailwind through Fake Out. Speed gaps under about 12% are played in both orders. Perish Song, Shadow Tag and eaten berries are followed. The five best choices are also judged by the turn after. In 7000 fresh simulated battles against an opponent that uses Fake Out, Protect and switches as often as people, this version won 76.4% against 73.8% for the one before (difference +2.6, 95% range +1.3 to +3.9).
 - **Team** (`doubles_team.py`): static search, then thousands of quick playouts decide between finalists.
 - **Limits:** one turn ahead only; Perish Song, Encore, Taunt and Imprison plans are barely valued; item and spread guesses come from usage.
 
@@ -90,13 +91,13 @@ Every command has a Doubles version: add `doubles` after `champs`. Data lives in
 - **Score** (`updater.py`): with both Master Ball scores, a win against a stronger player is worth more, and what strong players do counts more in training (4 instead of 3, or 6 if their score is at least yours). Wins in Great Ball or Ultra Ball are not taken as proof that the team is better. Everything works without it.
 
 ## Known limits
-- Doubles does not use the Singles side effects yet: no secondary effects, growing Toxic damage, Poison Heal, Libero, item tracking, Choice-lock planning, learned Speed or two-turn moves.
+- Doubles does not use the Singles side effects yet: no secondary effects, growing Toxic damage, Poison Heal, Libero, learning from the damage it sees, Choice-lock planning, learned Speed or two-turn moves.
 - The 1v1 engine only trades attacks. It undervalues hazards, stall and setup (for example Hippowdon and Toxapex). Use `--must` for those.
 - Showdown players are not the in-game ladder.
-- `play` looks two turns ahead in Singles (one in Doubles) and then estimates the rest of the fight. In 5000 simulated battles version "2026-12-30 seen" won 72.6%, against 71.1% for the version before (difference +1.5, 95% range +0.4 to +2.6); people are harder.
+- `play` looks two turns ahead (in Doubles only for its five best choices) and then estimates the rest of the fight. In 5000 simulated battles version "2026-12-30 seen" won 72.6%, against 71.1% for the version before (difference +1.5, 95% range +0.4 to +2.6); people are harder.
 
 ## Tests
-`tests/check_ui.py singles`, `tests/check_ui.py doubles`, `tests/check_ui.py hp`, `tests/check_effects.py`, `tests/check_items.py`, `tests/check_turns.py`, `tests/check_memory.py`, `tests/check_plans.py`, `tests/check_exit.py`, `tests/check_seen.py`, `tests/check_score.py` and `tests/check_updater.py` need nothing else. `tests/check_speed.py` measures the Speed predictions and needs the downloaded replays.
+`tests/check_ui.py singles`, `tests/check_ui.py doubles`, `tests/check_ui.py hp`, `tests/check_effects.py`, `tests/check_items.py`, `tests/check_turns.py`, `tests/check_memory.py`, `tests/check_plans.py`, `tests/check_exit.py`, `tests/check_seen.py`, `tests/check_doubles.py`, `tests/check_score.py` and `tests/check_updater.py` need nothing else. `tests/check_speed.py` measures the Speed predictions and needs the downloaded replays.
 
 The others need Node, a built pokemon-showdown checkout and @smogon/calc: `tests/check_damage.py`, `tests/make_jobs.py` + `tests/simulate.js`
 

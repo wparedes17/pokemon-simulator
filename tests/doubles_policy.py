@@ -39,9 +39,9 @@ def act(d):
             used.add(S.bench[0][i].name); out.append(f"switch {slot[plain(S.bench[0][i].name)]}")
         return ", ".join(out)
     x = g["t"].s[1 - me]; prevs = [x["mons"][n]["prev"] if n else "entry" for n in x["act"]]
-    if modes[me] == "decide": cands = [o for _, o in decide(S, md.predict(S, pres, prevs), switch_cost=SC)]
-    else: cands = [quick(S, 0, rng) for _ in range(4)]
-    def ok(o):
+    if modes[me] == "decide": cands = [(o, m) for _, o, m in decide(S, md.predict(S, pres, prevs), switch_cost=SC, mega=any(q.get("canMegaEvo") for q in r["active"]), model=follow(md, S, pres))]
+    else: cands = [(quick(S, 0, rng), 0) for _ in range(4)]
+    def ok(o, m):
         out = []
         for sl, a in enumerate(o):
             A = r["active"][sl] if sl < len(r["active"]) else None
@@ -53,10 +53,10 @@ def act(d):
             q = next((q for q in A["moves"] if q["id"] == tid(a[1]) and not q.get("disabled")), None)
             if not q: return None
             t = q.get("target") or (MOVES[tid(a[1])]["target"] if "pp" in q else None); ts = f" {a[2] + 1}" if t is None and a[2] in (0, 1) else "" if t not in ("normal", "any", "adjacentFoe", "adjacentAlly", "adjacentAllyOrSelf") else f" {a[2] + 1}" if a[2] in (0, 1) else f" -{2 - sl}" if a[2] == 2 or t == "adjacentAlly" else (f" -{sl + 1}" if t == "adjacentAllyOrSelf" else " 1")
-            out.append(f"move {tid(a[1])}{ts}{' mega' if A.get('canMegaEvo') else ''}")
+            out.append(f"move {tid(a[1])}{ts}{' mega' if A.get('canMegaEvo') and m in (sl, None if modes[me] == 'quick' else sl) else ''}")
         return None if out[0].startswith("switch") and out[0] == out[1] else ", ".join(out)
-    for o in cands:
-        c = ok(o)
+    for o, m in cands:
+        c = ok(o, m)
         if c: return c
     return "default"
 for ln in sys.stdin:

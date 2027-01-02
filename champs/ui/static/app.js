@@ -136,12 +136,13 @@ function slotForm(side, a, i) {
     : `Turn 1 of 2: ${info.charges[a.what] ? `${a.name} disappears and does no damage yet` : `${a.name} is charging`}. Save this turn as it is; the next turn fills in ${a.what} again.`));
   if (!dbl) rows.push(h("div", { class: "row" }, h("span", { class: "sub" }, "What happened"),      // so that the tool reads the damage right
     a.kind === "move" && [pick("It missed", a.missed, set({ missed: !a.missed, crit: false })), pick("Critical hit", a.crit, set({ crit: !a.crit, missed: false }))], pick(`${endOf(a)} ate its Sitrus Berry`, a.ate, set({ ate: !a.ate, item: null }))));
+  else rows.push(h("div", { class: "row" }, h("span", { class: "sub" }, "What happened"), pick(`${endOf(a)} ate its berry`, a.ate, set({ ate: !a.ate, item: null }))));
   if (leaves(a)) rows.push(hpRow(side, a, true));
   rows.push(hpRow(side, a));
   const extra = a.into && !quick && !exit || a.item !== null || a.st !== null || Object.values(a.boosts).some(Boolean);
-  rows.push(h("details", { open: a.open || !!extra, ontoggle: e => { a.open = e.target.open; } }, h("summary", { class: "dim" }, dbl ? "Status, stat changes, forced out" : "Status, item, stat changes, forced out"),
+  rows.push(h("details", { open: a.open || !!extra, ontoggle: e => { a.open = e.target.open; } }, h("summary", { class: "dim" }, "Status, item, stat changes, forced out"),
     a.kind && !quick && !exit && again.length > 0 && cameIn(a.kind === "switch" ? "Left again" : "Came in", a.kind === "switch" ? `if ${a.what} left in the same turn: who came in?` : "after Roar, Eject Button..."),
-    !dbl && itemRow(side, a, set),
+    itemRow(side, a, set),
     h("div", { class: "row" }, h("span", { class: "sub" }, "Status"), [[null, "No change"], ["", "Healthy"], ["brn", "Burn"], ["par", "Paralysis"], ["psn", "Poison"], ["tox", "Bad poison (Toxic)"], ["slp", "Sleep"], ["frz", "Freeze"], ["ywn", "Drowsy (Yawn)"]].filter(([k]) => !dbl || k !== "tox" && k !== "ywn").map(([k, t]) => pick(t, a.st === k, set({ st: k })))),
     h("div", { class: "row" }, h("span", { class: "sub" }, "Stats"), ["atk", "def", "spa", "spd", "spe"].map(k => h("span", { class: "seg" },
       btn("-", () => { a.boosts[k] = Math.max(-6, (a.boosts[k] || 0) - 1); render(); }, { "aria-label": `${k} down` }), h("span", { class: "tag" }, `${k} ${signed(a.boosts[k] || 0)}`), btn("+", () => { a.boosts[k] = Math.min(6, (a.boosts[k] || 0) + 1); render(); }, { "aria-label": `${k} up` })))),
@@ -180,7 +181,7 @@ function team(side) {
   const S = st.sides[side], on = S.act.filter(Boolean), list = [...on.map(n => mon(side, n)), ...S.mons.filter(m => !on.includes(m.name))], hidden = side && S.left - S.mons.filter(m => m.hp > 0).length;
   return h("section", { class: "card " + (side ? "them" : "us") }, h("h2", {}, side ? "Theirs" : "Ours", h("span", { class: "tag" }, `${S.left} left`), S.mega_used && h("span", { class: "tag" }, "Mega used")),
     list.map(m => h("div", { class: "mon" + (m.hp <= 0 ? " out" : on.includes(m.name) ? "" : " back") },
-      h("div", { class: "top" }, h("span", {}, h("strong", {}, m.name), !on.includes(m.name) && m.hp > 0 && h("span", { class: "tag" }, "back"), m.mega && h("span", { class: "tag" }, "Mega"), m.st && h("span", { class: "tag bad" }, { brn: "burned", par: "paralysed", psn: "poisoned", tox: "badly poisoned", slp: "asleep", frz: "frozen" }[m.st] || m.st), m.type && h("span", { class: "tag" }, `now ${m.type} type`), fmt !== "doubles" && m.hp > 0 && !m.mega && h("span", { class: "tag" + (side && !m.item_seen ? " dim" : "") }, m.item ? (side && !m.item_seen ? `${m.item}?` : m.item) : side && !m.item_seen ? "item?" : "no item"), Object.entries(m.b).map(([k, v]) => h("span", { class: "tag" }, `${k} ${signed(v)}`))),
+      h("div", { class: "top" }, h("span", {}, h("strong", {}, m.name), !on.includes(m.name) && m.hp > 0 && h("span", { class: "tag" }, "back"), m.mega && h("span", { class: "tag" }, "Mega"), m.st && h("span", { class: "tag bad" }, { brn: "burned", par: "paralysed", psn: "poisoned", tox: "badly poisoned", slp: "asleep", frz: "frozen" }[m.st] || m.st), m.type && h("span", { class: "tag" }, `now ${m.type} type`), m.hp > 0 && !m.mega && h("span", { class: "tag" + (side && !m.item_seen ? " dim" : "") }, m.item ? (side && !m.item_seen ? `${m.item}?` : m.item) : side && !m.item_seen ? "item?" : "no item"), Object.entries(m.b).map(([k, v]) => h("span", { class: "tag" }, `${k} ${signed(v)}`))),
         h("span", {}, m.max ? `${Math.round(m.hp * m.max / 100)}/${m.max}  ` : "", h("strong", {}, fmtHp(m.hp)))), bar(m.hp), side === 1 && m.rev.length > 0 && h("div", { class: "dim" }, "Seen: " + m.rev.join(", ")))),
     hidden > 0 && h("p", { class: "dim" }, `${hidden} not seen yet`));
 }

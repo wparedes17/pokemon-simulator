@@ -5,7 +5,7 @@ from .live import plain, foe_form, effects
 from .team_builder import load_team
 from . import battle_model as B
 from .updater import importance
-from .doubles import PROTECT, resolve, enter, on_field, decide, best_in
+from .doubles import PROTECT, resolve, enter, on_field, decide, best_in, plain_form, trapped
 from . import doubles_model as DM
 from .doubles_team import choose_four
 
@@ -25,6 +25,8 @@ Extras, separated by commas:
    memega1 | memega2                 ours Mega Evolved but then could not act (flinched, fainted)
    opp1 brn, me2 par, opp2 ok        status (brn par tox slp, ok = cured)
    opp1 atk+2, me2 spe-1             only for changes the tool does not show
+   opp1 ate, me2 ate                 it ate its berry (or used up its item)
+   opp2 item Life Orb | none         the item the game showed
    wx rain | wx none, terr grassy | terr none, tr on | tr off, tw me on | tw opp off
 Open team list visible?   sheet Sneasler: Close Combat, Dire Claw, Fake Out, Protect @ White Herb
 Commands: undo, state, help, win, loss, quit (keeps the match)"""
@@ -46,7 +48,9 @@ class Session:
         for i, ln in enumerate(self.d["lines"]): self._apply(ln)
     def say(self, ln):
         if self.v and not self.need and re.match(r"\s*ok\s*/", ln.lower()):          # store what `ok` meant, so replays never change
-            a = self.advice_data()[0][0][1]; ln = " / ".join(self._txt(x) for x in a) + ln.strip()[2:]
+            res, _, S = self.advice_data(); a, m = res[0][1:]; ln = " / ".join(self._txt(x) for x in a) + ln.strip()[2:]; ext = ln.lower().split("/")[5:]; can = [sl for sl in self.may_evolve(S) if a[sl] and a[sl][0] == "move"]
+            no = [f"nomega{sl + 1}" for sl in can if sl != m and (m is None or sl < m)]
+            if no and not any("nomega" in e for e in ext): ln += (", " if ext else " / ") + ", ".join(no)
         self.d["lines"].append(ln)
         try: self.run()
         except (ValueError, KeyError, IndexError, StopIteration) as e: self.d["lines"].pop(); self.run(); raise ValueError(str(e).strip("\"'"))
@@ -56,8 +60,10 @@ class Session:
         self.run(); self.save()
     @staticmethod
     def _txt(a): return "-" if a is None else f"sw {plain(a[1])}" if a[0] == "switch" else a[1] + (f">{'ally' if a[2] == 2 else a[2] + 1}" if a[2] is not None else "")
-    def state(self): return DM.build(self.v, 0, {n: self.byp[n] for n in self.d["picks"]})
-    def _new(self, n): return dict(name=n, hp=1., st="", b={}, rev=[], last=None, prev="entry", entry=True, new=False, prot=False, pnow=False, used=False, mega=False if self.megaused else None, lock=0, taunt=0, evo=False)
+    def state(self):
+        m = self.v["s"][0]["mons"]; gone = self._evolved()                     # one Mega Evolution per match: after it the other one stays as it is
+        return DM.build(self.v, 0, {n: plain_form(self.byp[n]) if gone and self.byp[n].mega and not (n in m and m[n]["evo"]) else self.byp[n] for n in self.d["picks"]})
+    def _new(self, n): return dict(name=n, hp=1., st="", b={}, rev=[], last=None, prev="entry", entry=True, new=False, prot=False, pnow=False, used=False, mega=False if self.megaused else None, lock=0, taunt=0, evo=False, item=None, perish=0)
     def _sync(self, S):
         """State -> stored view"""
         v = self.v; v["wx"], v["wxt"], v["ter"], v["tert"], v["tr"] = S.wx, S.wxt, S.ter, S.tert, S.tr
@@ -65,7 +71,7 @@ class Session:
             x = v["s"][i]; x["tw"], x["scr"] = S.tw[i], dict(S.scr[i])
             for u in [u for u in S.act[i] if u] + S.bench[i]:
                 m = x["mons"].get(plain(u.name))
-                if m: m.update(b={k: q for k, q in u.b.items() if q}, st=u.st, last=u.last, entry=u.entered, prot=u.prot, lock=u.lock, taunt=u.taunt, evo=u.evo, used=m["used"] or u.used)
+                if m: m.update(b={k: q for k, q in u.b.items() if q}, st=u.st, last=u.last, entry=u.entered, prot=u.prot, lock=u.lock, taunt=u.taunt, evo=u.evo, used=m["used"] or u.used, perish=u.perish)
     def _enter(self, S, side, sl, n):
         x = self.v["s"][side]
         if n in x["act"]: raise ValueError(f"{n} is already on the field")
@@ -75,7 +81,7 @@ class Session:
         if u is None: S2, _ = self.state(); u = next(u for u in S2.bench[side] if plain(u.name) == n)
         else: S.bench[side].remove(u)
         old = S.act[side][sl]
-        if old and old.hp > 0: old.b = {}; S.bench[side].append(old)
+        if old and old.hp > 0: old.b, old.perish = {}, 0; S.bench[side].append(old)
         enter(S, side, sl, u); x["act"][sl] = n; x["mons"][n]["prev"] = "entry"
     def _move(self, t, name, side, mon):
         """resolve an abbreviated move"""
@@ -149,7 +155,7 @@ class Session:
             a = acts[1][sl]
             if not a: continue
             n = opp["act"][sl]; m = opp["mons"][n]; cat = "switch" if a[0] == "switch" else "protect" if tid(a[1]) in PROTECT else "status" if MOVES[tid(a[1])]["cat"] == "Status" else "attack"
-            f = DM.features(S, sl, m["prev"], pres, self.sheet[n]["moves"] if n in self.sheet else m["rev"]); self.obs.append(dict(st=f["st"], actor=f["actor"], cat=cat, what=a[1], w=importance(self.d.get("score")))); self.md.add(f, cat, a[1], self.obs[-1]["w"]); m["prev"] = cat
+            f = DM.features(S, sl, m["prev"], pres, self.sheet[n]["moves"] if n in self.sheet else m["rev"]); self.obs.append(dict(st=f["st"], actor=f["actor"], cat=cat, what=a[1], entered=f["entered"], w=importance(self.d.get("score")))); self.md.add(f, cat, a[1], self.obs[-1]["w"]); m["prev"] = cat
             if cat != "switch" and a[1] not in m["rev"]: m["rev"] = sorted(set(m["rev"]) | {a[1]})
         for sd in (0, 1):                                                      # switches: make sure the newcomer exists on both views
             for sl in (0, 1):
@@ -182,6 +188,13 @@ class Session:
             w = e.split(); r = re.fullmatch(r"(me|opp)([12])", w[0])
             if e in ("mega1", "mega2", "nomega1", "nomega2", "memega1", "memega2"): continue
             on = w[-1] != "off"
+            if r and len(w) >= 2 and w[1] in ("ate", "item"):
+                x = v["s"][0 if r[1] == "me" else 1]; n = x["act"][int(r[2]) - 1]; it = tid(" ".join(w[2:]))
+                if not n: raise ValueError(f"'{e}': that slot is empty")
+                if w[1] == "ate" and len(w) == 2 or it == "none": x["mons"][n].update(used=True, item="")
+                elif w[1] == "item" and it in ITEMS: x["mons"][n].update(used=False, item=ITEMS[it]["name"])
+                else: raise ValueError(f"Unknown item in '{e}'")
+                continue
             if w[0] == "wx" and len(w) == 2 and w[1] in ("sun", "rain", "sand", "snow", "none"): v["wx"] = None if w[1] == "none" else w[1].capitalize(); v["wxt"] = 0 if w[1] == "none" else 4
             elif w[0] == "terr" and len(w) == 2 and w[1] in ("grassy", "psychic", "electric", "misty", "none"): v["ter"] = None if w[1] == "none" else w[1].capitalize(); v["tert"] = 0 if w[1] == "none" else 4
             elif w[0] == "tr" and len(w) == 2: v["tr"] = 4 if on else 0
@@ -199,7 +212,10 @@ class Session:
             if not n:
                 if h: raise ValueError(f"{'Our' if sd == 0 else 'Their'} {'left' if sl == 0 else 'right'} slot is empty: its HP must be 0")
                 continue
-            x["mons"][n]["hp"] = h
+            m = x["mons"][n]; was, m["hp"] = m["hp"], h
+            if sd and h > 0 and not m["used"] and S.act[sd][sl]:               # what its HP says about the item we assumed
+                u = S.act[sd][sl]; it = tid(u.mon.item or "")
+                if it == "sitrusberry" and h <= .5 or it == "focussash" and h < .999: m["used"] = True      # eaten, used up, useless now or never there
             if h <= 0: x["dead"] += 1
         for sd in (0, 1):                                                      # fainted slots: replace while anyone is left on the bench
             x = v["s"][sd]; back = [n for n in (self.d["picks"] if sd == 0 else x["mons"]) if n not in x["act"] and (n not in x["mons"] or x["mons"][n]["hp"] > 0)]; k = len(back) + (4 - len(x["mons"]) if sd else 0)
@@ -213,7 +229,7 @@ class Session:
     def _need_txt(self): return ", ".join(f"{'ours' if sd == 0 else 'theirs'} {'left' if sl == 0 else 'right'}" for sd, sl in self.need)
     # ---- output
     def advice_data(self):
-        S, pres = self.state(); x = self.v["s"][1]; prevs = [x["mons"][n]["prev"] if n else "entry" for n in x["act"]]; dist = self.md.predict(S, pres, prevs); return decide(S, dist), dist, S
+        S, pres = self.state(); x = self.v["s"][1]; prevs = [x["mons"][n]["prev"] if n else "entry" for n in x["act"]]; dist = self.md.predict(S, pres, prevs); return decide(S, dist, mega=not self._evolved(), model=DM.follow(self.md, S, pres)), dist, S
     def _say(self, a, S, side, sl):
         if a is None: return "-"
         if a[0] == "switch": return f"switch to {plain(a[1])}"
@@ -221,18 +237,31 @@ class Session:
         t = f" -> {plain(foes[a[2]].name)}" if a[2] in (0, 1) and foes[a[2]] else f" -> {plain(al.name)}" if a[2] == 2 and al else ""
         return a[1] + t
     def _evolved(self): return any(m["evo"] for m in self.v["s"][0]["mons"].values())
-    def mega_slot(self, S, o):
-        """which of our slots should Mega Evolve with actions o (None: neither)"""
-        return None if self._evolved() else next((sl for sl in (0, 1) if S.act[0][sl] and S.act[0][sl].hp > 0 and S.act[0][sl].mon.mega and o[sl] and o[sl][0] == "move"), None)
-    def advice(self):
-        res, dist, S = self.advice_data(); v, o = res[0]; out = []
+    def may_evolve(self, S):
+        """our slots that could Mega Evolve this turn"""
+        return [] if self._evolved() else [sl for sl in (0, 1) if S.act[0][sl] and S.act[0][sl].hp > 0 and S.act[0][sl].mon.mega]
+    def stay(self, S, o, m):
+        """text for a Pokemon that could Mega Evolve but should not yet"""
+        q = [plain(S.act[0][sl].name) for sl in self.may_evolve(S) if m is None and o[sl] and o[sl][0] == "move"]; return f"{' and '.join(q)} without Mega Evolving" if q else ""
+    def warnings(self, S, dist):
+        """short notes about things that are easy to miss"""
+        out = []
         for sl in (0, 1):
             u = S.act[0][sl]
-            if u and u.hp > 0: out.append(f">> {'LEFT ' if sl == 0 else 'RIGHT'} {plain(u.name)}: {self._say(o[sl], S, 0, sl)}" + ("  (Mega Evolve)" if self.mega_slot(S, o) == sl else ""))
-        if len(res) > 1: out.append(f"   next best: {' + '.join(self._say(a, S, 0, i) for i, a in enumerate(res[1][1]) if a)} ({res[1][0] - v:+.2f})" + ("   <- very close call" if v - res[1][0] < .04 else ""))
+            if u and u.hp > 0 and u.perish: out.append(f"Perish Song: {plain(u.name)} faints {'at the end of this turn' if u.perish == 1 else f'in {u.perish} turns'}" + (", and it is trapped" if trapped(S, 0, u) else " unless it switches out"))
+            elif u and u.hp > 0 and trapped(S, 0, u): out.append(f"{plain(u.name)} is trapped: it cannot switch out")
+            fo = sum(p for a, p in dist[sl].items() if a[0] == "move" and a[1] == "Fake Out") if dist[sl] else 0
+            if fo >= .2: out.append(f"{plain(S.act[1][sl].name)} may use Fake Out ({100 * fo:.0f}%)")
+        return out
+    def advice(self):
+        res, dist, S = self.advice_data(); v, o, mega = res[0]; out = []
+        for sl in (0, 1):
+            u = S.act[0][sl]
+            if u and u.hp > 0: out.append(f">> {'LEFT ' if sl == 0 else 'RIGHT'} {plain(u.name)}: {self._say(o[sl], S, 0, sl)}" + ("  (Mega Evolve)" if mega == sl else "  (do NOT Mega Evolve yet)" if mega is None and sl in self.may_evolve(S) and o[sl][0] == "move" else ""))
+        if len(res) > 1: out.append(f"   next best: {' + '.join(self._say(a, S, 0, i) for i, a in enumerate(res[1][1]) if a)}{', ' + self.stay(S, *res[1][1:]) if self.stay(S, *res[1][1:]) else ''} ({res[1][0] - v:+.2f})" + ("   <- very close call" if v - res[1][0] < .04 else ""))
         for sl in (0, 1):
             if dist[sl]: out.append(f"   {plain(S.act[1][sl].name)} will: " + ", ".join(f"{self._say(a, S, 1, sl)} {100 * p:.0f}%" for a, p in list(dist[sl].items())[:3]))
-        return "\n".join(out)
+        return "\n".join(out + [f"   ! {t}" for t in self.warnings(S, dist)])
     def show(self):
         v = self.v
         for lab, x in zip(("ours:  ", "theirs:"), v["s"]):

@@ -59,6 +59,11 @@ def their_moves(n, mega, rev):
     if DOUBLES and n in ses.sheet: return list(ses.sheet[n]["moves"])
     bel = B.slot_belief(foe_form(n, mega), tuple(rev)); return sorted(bel, key=lambda m: -bel[m])[:10]
 
+def foe_item(n, m):
+    """Doubles: what it holds, seen or guessed, with the runners-up"""
+    form = foe_form(n, m["mega"]); p = B.profile(form)[0]; odds = [] if p.mega and m["mega"] else [i for i in item_odds(p.name) if tid(i) in ITEMS and not ITEMS[tid(i)]["mega"]][:5]
+    now = "" if m["used"] else m["item"]; return dict(item=p.item if now is None else now, item_seen=now is not None, items=odds)
+
 def item_info(S, n, mega):
     """what it holds: seen in this match, or our best guess with the runners-up"""
     now = S["it_foe"].get(n); m = ses._foe(S, n); odds = [i for i in item_odds(m.name) if tid(i) in ITEMS and not ITEMS[tid(i)]["mega"]][:5] if not m.mega else []
@@ -82,7 +87,8 @@ def sides():
             mons = []
             for n in (d["picks"] if i == 0 else list(x["mons"])):
                 m = x["mons"].get(n); q = dict(hp=100 * m["hp"], st=m["st"], b={k: b for k, b in m["b"].items() if b}) if m else dict(hp=100., st="", b={})
-                q.update(our_mon(n), mega=bool(m and m["evo"])) if i == 0 else q.update(name=n, mega=m["mega"] is True, moves=their_moves(n, m["mega"], m["rev"]), rev=list(m["rev"]), can_mega=n in MEGA_OF)
+                q.update(our_mon(n), mega=bool(m and m["evo"])) if i == 0 else q.update(name=n, mega=m["mega"] is True, moves=their_moves(n, m["mega"], m["rev"]), rev=list(m["rev"]), can_mega=n in MEGA_OF, **foe_item(n, m))
+                if i == 0 and m and not q["mega"] and (m["used"] or m["item"] is not None): q["item"] = "" if m["used"] else m["item"]
                 mons.append(q)
             unseen = [o for o in d["opp"] if o not in x["mons"]] if i and len(x["mons"]) < 4 else []
             bench = [m["name"] for m in mons if m["name"] not in x["act"] and m["hp"] > 0] + unseen
@@ -104,11 +110,11 @@ def action(kind, what, target=None): return dict(kind=kind, what=plain(what) if 
 def advice():
     """best action per slot (ready to copy into the form), runners-up and what they will probably do"""
     if DOUBLES:
-        res, dist, S = ses.advice_data(); v, o = res[0]; mega = ses.mega_slot(S, o)
-        best = [dict(action(*a), text=ses._say(a, S, 0, sl), mega=mega == sl) if a else None for sl, a in enumerate(o)]
-        nxt = [dict(text=" + ".join(ses._say(a, S, 0, i) for i, a in enumerate(q) if a), diff=w - v) for w, q in res[1:3]]
+        res, dist, S = ses.advice_data(); v, o, mega = res[0]; hold = [sl for sl in ses.may_evolve(S) if mega is None]
+        best = [dict(action(*a), text=ses._say(a, S, 0, sl) + (", without Mega Evolving" if sl in hold and a[0] == "move" else ""), mega=mega == sl) if a else None for sl, a in enumerate(o)]
+        nxt = [dict(text=" + ".join(ses._say(a, S, 0, i) for i, a in enumerate(q) if a) + (f", {ses.stay(S, q, m)}" if ses.stay(S, q, m) else ""), diff=w - v) for w, q, m in res[1:3]]
         foes = [dict(name=plain(S.act[1][sl].name), acts=[[ses._say(a, S, 1, sl), 100 * p] for a, p in list(dist[sl].items())[:4]]) for sl in (0, 1) if dist[sl]]
-        return dict(best=best, next=nxt, foes=foes, close=len(res) > 1 and v - res[1][0] < .04)
+        return dict(best=best, next=nxt, foes=foes, close=len(res) > 1 and v - res[1][0] < .04, notes=ses.warnings(S, dist))
     S = ses.S; bring = {}; res, pr, _ = decide(S, ses.md, bring); v, k, w = res[0]; say = lambda k, w: f"switch to {plain(w)}" if k == "switch" else w
     ours = lambda k, w: say(k, w) + (f", then bring {plain(bring[w])}" if k == "move" and w in bring else "")
     return dict(best=[dict(action(k, w), into=bring.get(w, "") if k == "move" else "", text=ours(k, w), mega=bool(S["sets"][S["active"]].mega and k == "move" and S["me_mega"] is None))],
@@ -181,12 +187,12 @@ def turn_line(r):
             if st is not None and h > 0:
                 if st not in STATUS: raise ValueError(f"Unknown status '{st}'")
                 ext.append(f"{who}{num} {st or 'ok'}")
-            if a.get("item") is not None and not DOUBLES:
+            if a.get("item") is not None and h > 0:
                 it = clean(a["item"])
                 if it and tid(it) not in ITEMS: raise ValueError(f"Unknown item '{it}'")
-                ext.append(f"{who} item {it or 'none'}")
+                ext.append(f"{who}{num} item {it or 'none'}")
             for k, w in (("missed", "missed"), ("crit", "crit"), ("ate", "ate")):
-                if a.get(k) and not DOUBLES: ext.append(f"{who} {w}")
+                if a.get(k) and (not DOUBLES or k == "ate" and h > 0): ext.append(f"{who}{num} {w}")
             for k, b in (a.get("boosts") or {}).items():
                 if k not in STATS or not isinstance(b, int) or not -6 <= b <= 6: raise ValueError("Stat changes go from -6 to +6")
                 if b and h > 0: ext.append(f"{who}{num} {k}{b:+d}")

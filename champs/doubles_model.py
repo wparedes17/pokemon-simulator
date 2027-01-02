@@ -6,7 +6,7 @@ species) as a chain of Dirichlet-multinomials; then which move (hidden-slot post
 import json
 from collections import defaultdict
 import numpy as np
-from .dex import DATA, MOVES, SPECIES, tid, species
+from .dex import DATA, ITEMS as ITEMS_, MOVES, SPECIES, tid, species
 from .engine import Mon
 from . import battle_model as B
 from .live import foe_form, plain
@@ -138,11 +138,14 @@ def build(v, me, sets=None, size=4):
     for i, sd in enumerate(order):
         x = v["s"][sd]; S.tw[i], S.scr[i] = x["tw"], dict(x["scr"])
         def mk(n, m):
+            it = m.get("item") if m else None                            # shown in this match ('' = nothing left)
             if i == 0 and sets: mon = sets[n]
-            else: mon = foe_mon(foe_form(n, m["mega"] if m else (False if any(q["mega"] for q in x["mons"].values()) else None)), m["rev"] if m else (), x["sheet"].get(n))
+            else: mon = foe_mon(foe_form(n, False if it and m["mega"] is None and not ITEMS_[tid(it)]["mega"] else m["mega"] if m else (False if any(q["mega"] for q in x["mons"].values()) else None)), m["rev"] if m else (), x["sheet"].get(n))
             u = U(mon, m["hp"] if m else 1.)
             if m: u.b, u.st, u.entered, u.prot, u.last, u.lock, u.taunt = dict(m["b"]), m["st"], m["entry"], m["prot"], m["last"], m["lock"], m["taunt"]; u.evo = m["evo"] if "evo" in m else m["mega"] is True
-            if m and m["used"]:
+            if it and not (i == 0 and sets) and not mon.mega: u.mon = _mk(mon, mon.moves, mon.ability, it)
+            if m: u.perish = m.get("perish", 0)
+            if m and (m["used"] or it == "") and not u.mon.mega:
                 from .doubles import spend
                 spend(u)
             return u
@@ -169,8 +172,8 @@ def feats(S, sl, prev):
 
 class Model:
     def __init__(self):
-        z = lambda: np.zeros(4); self.c = [z(), defaultdict(z), defaultdict(z), defaultdict(z)]; self.mv = defaultdict(float); self.n = 0.
-        self.k = (10., 20., 20., 30.); self.beta, self.km, self.rho, self.bt, self.bs = 3., 10., 0., 2., .5
+        z = lambda: np.zeros(4); self.c = [z(), defaultdict(z), defaultdict(z), defaultdict(z)]; self.mv = defaultdict(float); self.en = defaultdict(float); self.n = 0.
+        self.k = (10., 20., 20., 30.); self.beta, self.km, self.rho, self.bt, self.bs = 3., 10., 0., 2., .5; self.ke = 20.
     @staticmethod
     def keys(st, sp): return ((), st[:3], st, (species(sp)["base"], st[3] if st[3] in ("entry", "protect") else "other"))
     def cats(self, st, sp, mask):
@@ -186,6 +189,7 @@ class Model:
         for cat, ms in f["opts"].items():
             q = np.array([bel * np.exp(self.beta * d if cat == "attack" else 0) for _, bel, d in ms]); q /= q.sum(); c = np.array([self.mv.get((b, m), 0.) for m, _, _ in ms])
             q = (c + self.km * q) / (c.sum() + self.km)
+            if f.get("entered") and self.en: c = np.array([self.en.get((b, m), 0.) for m, _, _ in ms]); q = (c + self.ke * q) / (c.sum() + self.ke)      # just came in: Fake Out is possible now, and only now
             for i, (m, _, _) in enumerate(ms):
                 if m == f["last"] and cat != "protect": q[i] *= np.exp(self.rho)
             out[cat] = dict(zip([m for m, _, _ in ms], q / q.sum()))
@@ -200,7 +204,9 @@ class Model:
     def add(self, f, cat, what, w=1.):
         i = CATS.index(cat)
         for l, key in enumerate(self.keys(f["st"], f["actor"])): (self.c[0] if l == 0 else self.c[l][key])[i] += w
-        if i < 3: self.mv[(species(f["actor"])["base"], what)] += w
+        if i < 3:
+            self.mv[(species(f["actor"])["base"], what)] += w
+            if f.get("entered", f["st"][3] == "entry"): self.en[(species(f["actor"])["base"], what)] += w
         self.n += w
     def predict(self, S, pres, prevs):
         """[{action: p}, {action: p}] for side 1's two slots"""
@@ -231,7 +237,7 @@ class Model:
         for l in (1, 2, 3):
             def ev(k): self.k = self.k[:l] + (k,) + self.k[l + 1:]; return self.ll(V, 0)
             ev(min((5., 20., 80., 300., 2000.), key=ev))
-        for a, g, j in (("beta", (0, 1, 2, 3, 5, 8), 1), ("km", (3., 10., 30., 100., 1000.), 1), ("rho", (-1, -.5, 0, .5, 1), 1), ("bt", (0, 1, 2, 3, 5), 2), ("bs", (0, .5, 1, 2), 3)):
+        for a, g, j in (("beta", (0, 1, 2, 3, 5, 8), 1), ("km", (3., 10., 30., 100., 1000.), 1), ("rho", (-1, -.5, 0, .5, 1), 1), ("ke", (3., 10., 30., 100., 1000.), 1), ("bt", (0, 1, 2, 3, 5), 2), ("bs", (0, .5, 1, 2), 3)):
             def ev(v): setattr(self, a, v); return self.ll(V, j)
             ev(min(g, key=ev))
 
@@ -246,11 +252,12 @@ def features(S, sl, prev, pres, rev=None):
         cat = "protect" if mv in PROTECT else "status" if M["cat"] == "Status" else "attack"; d = 0.
         if M["target"] in ("normal", "any", "adjacentFoe") and not is_spread(S, u, M): tg[m] = {j: min(1., hit(S, u, 1, S.act[0][j], mv) / max(S.act[0][j].hp, .02)) if cat == "attack" else 0. for j in F}; d = max(tg[m].values(), default=0.)
         elif cat == "attack": d = min(1., sum(min(1., hit(S, u, 1, S.act[0][j], mv, len(F) > 1) / max(S.act[0][j].hp, .02)) for j in F))
+        if mv == "tailwind" and S.tw[1]: b *= .03                       # it would fail
         opts.setdefault(cat, []).append((m, b, d * M["acc"] / 100))
     bench = {}
     for n in S.bench[1]:
         if n.hp > 0: bench[n.name] = (pres.get(n.name, 1.), sum(min(1, threat(S, n, 1, S.act[0][j])) - min(1, threat(S, S.act[0][j], 0, n)) for j in F))
-    return dict(st=feats(S, sl, prev), actor=form, opts=opts, tg=tg, bench=bench, last=u.last)
+    return dict(st=feats(S, sl, prev), actor=form, opts=opts, tg=tg, bench=bench, last=u.last, entered=u.entered)
 
 def featurise(r):
     """record -> (features, cat, what, target) as the opponent sees it"""
@@ -299,14 +306,22 @@ def train(folder=None):
         if x: lo, hi = B._gain(y, x, battle, rng); print(f"  {t:29s} model {mean(x):.3f}   simple baseline {mean(y):.3f}   gain {mean(y) - mean(x):+.3f} (95%: {lo:+.3f} to {hi:+.3f})")
     print(f"  settings k={m.k} beta={m.beta} km={m.km} rho={m.rho} target={m.bt} switch={m.bs}")
     for x in test: m.add(*x[:3])
-    for o in observations(): m.add(dict(st=tuple(o["st"]), actor=o["actor"]), o["cat"], o["what"], o.get("w", 3.))
+    for o in observations(): m.add(dict(st=tuple(o["st"]), actor=o["actor"], entered=o.get("entered", o["st"][3] == "entry")), o["cat"], o["what"], o.get("w", 3.))
     B.set_learned(B.learn_moves([p for _, p in P])); save(m); return m
+
+def follow(md, S0, pres):
+    """what they would do a turn later, for the second turn of decide()"""
+    names = [u.name if u else None for u in S0.act[1]]
+    def f(S, h):
+        kind = lambda a: "entry" if a is None else "switch" if a[0] == "switch" else "protect" if tid(a[1]) in PROTECT else "status" if MOVES[tid(a[1])]["cat"] == "Status" else "attack"
+        return md.predict(S, pres, [kind(h[sl]) if S.act[1][sl] and (S.act[1][sl].name == names[sl] or h[sl] and h[sl][0] == "switch") else "entry" for sl in (0, 1)])
+    return f
 
 def observations():
     p = DATA / "observations.jsonl"; return [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines() if x.strip()] if p.exists() else []
 
 def save(m):
-    d = dict(c0=m.c[0].tolist(), c=[[[list(k), v.tolist()] for k, v in t.items()] for t in m.c[1:]], mv=[[*k, v] for k, v in m.mv.items()], n=m.n, k=m.k, p=[m.beta, m.km, m.rho, m.bt, m.bs], learned=B.LEARNED or {})
+    d = dict(c0=m.c[0].tolist(), c=[[[list(k), v.tolist()] for k, v in t.items()] for t in m.c[1:]], mv=[[*k, v] for k, v in m.mv.items()], en=[[*k, v] for k, v in m.en.items()], ke=m.ke, n=m.n, k=m.k, p=[m.beta, m.km, m.rho, m.bt, m.bs], learned=B.LEARNED or {})
     (DATA / "battle_model.json").write_text(json.dumps(d), encoding="utf-8")
 
 def load():
@@ -316,4 +331,6 @@ def load():
     for t, rows in zip(m.c[1:], d["c"]):
         for k, v in rows: t[tuple(k)] = np.array(v)
     for s, mv, v in d["mv"]: m.mv[(s, mv)] = v
+    for s, mv, v in d.get("en", ()): m.en[(s, mv)] = v
+    m.ke = d.get("ke", m.ke)
     m.n, m.k = d["n"], tuple(d["k"]); m.beta, m.km, m.rho, m.bt, m.bs = d["p"]; return m
