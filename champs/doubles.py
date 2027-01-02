@@ -25,9 +25,9 @@ WX = {"sunnyday": "Sun", "raindance": "Rain", "sandstorm": "Sand", "snowscape": 
 HP_ATT = {"eruption", "waterspout", "dragonenergy", "reversal", "flail"}
 
 class U:
-    __slots__ = ("mon", "hp", "b", "st", "used", "entered", "prot", "last", "lock", "taunt", "evo")
+    __slots__ = ("mon", "hp", "b", "st", "used", "entered", "prot", "last", "lock", "taunt", "evo", "full", "perish")
     def __init__(s, mon, hp=1.):
-        s.mon, s.hp, s.b, s.st, s.used, s.entered, s.prot, s.last, s.lock, s.taunt, s.evo = mon, hp, {}, "", False, True, False, None, 0, 0, False
+        s.mon, s.hp, s.b, s.st, s.used, s.entered, s.prot, s.last, s.lock, s.taunt, s.evo, s.full, s.perish = mon, hp, {}, "", False, True, False, None, 0, 0, False, None, 0
     def copy(s):
         n = U.__new__(U)
         for k in U.__slots__: setattr(n, k, getattr(s, k))
@@ -36,13 +36,14 @@ class U:
     def name(s): return s.mon.name
 
 class State:
-    __slots__ = ("act", "bench", "tw", "scr", "wx", "wxt", "ter", "tert", "tr", "hidden")
+    __slots__ = ("act", "bench", "tw", "scr", "wx", "wxt", "ter", "tert", "tr", "hidden", "slack", "busy")
     def __init__(s):
         s.act, s.bench, s.tw, s.scr = [[None, None], [None, None]], [[], []], [0, 0], [{}, {}]
         s.wx, s.wxt, s.ter, s.tert, s.tr, s.hidden = None, 0, None, 0, 0, [0, 0]       # hidden: picked but not seen yet
+        s.slack, s.busy = 1., False                                             # slack: factor on the Speed we assume for them; busy: a turn is being played
     def copy(s):
         n = State.__new__(State); n.act = [[u and u.copy() for u in x] for x in s.act]; n.bench = [[u.copy() for u in x] for x in s.bench]
-        n.tw, n.scr = list(s.tw), [dict(x) for x in s.scr]; n.wx, n.wxt, n.ter, n.tert, n.tr, n.hidden = s.wx, s.wxt, s.ter, s.tert, s.tr, list(s.hidden); return n
+        n.tw, n.scr = list(s.tw), [dict(x) for x in s.scr]; n.wx, n.wxt, n.ter, n.tert, n.tr, n.hidden = s.wx, s.wxt, s.ter, s.tert, s.tr, list(s.hidden); n.slack, n.busy = s.slack, s.busy; return n
     def left(s, i): return sum(1 for u in s.act[i] if u and u.hp > 0) + sum(1 for u in s.bench[i] if u.hp > 0) + s.hidden[i]
 
 @lru_cache(maxsize=None)
@@ -84,6 +85,7 @@ def is_spread(S, u, m):
 def spd(S, u, side):
     v = base_speed(u.mon, S.wx); k = u.b.get("spe", 0); v *= (2 + k) / 2 if k >= 0 else 2 / (2 - k)
     if S.tw[side]: v *= 2
+    if side: v *= S.slack
     if u.st == "par": v *= .5
     if u.used and u.mon.ability == "Unburden": v *= 2
     if S.ter == "Electric" and u.mon.ability == "Surge Surfer": v *= 2
@@ -94,15 +96,26 @@ def prio(S, u, m):
     if m["name"] == "Grassy Glide" and S.ter == "Grassy" and grounded(u.mon): p += 1
     return p
 
+@lru_cache(maxsize=None)
+def base_ability(m):
+    """ability before Mega Evolving: Salamence still brings Intimidate, Dragonite still has Inner Focus"""
+    ab = species(m.sp["from"])["abilities"]; return next((a for a in ab if a == "Intimidate" or a in WEATHER), ab[0])
+@lru_cache(maxsize=None)
+def plain_form(m): return Mon(m.sp["from"], m.item, base_ability(m), m.moves, m.spread, m.usage)
+def ability(u): return base_ability(u.mon) if u.mon.mega and not u.evo else u.mon.ability
+def settle(u):
+    """during a turn a Pokemon that has not Mega Evolved has its normal stats and ability; `full` remembers what it can become"""
+    if u and u.mon.mega and not u.evo: u.full, u.mon = u.mon, plain_form(u.mon)
+
 def boost(u, d, foe=False):
-    if foe and u.mon.ability in ("Clear Body", "White Smoke", "Full Metal Body") : d = {k: v for k, v in d.items() if v > 0}
-    if u.mon.ability == "Contrary": d = {k: -v for k, v in d.items()}
+    if foe and ability(u) in ("Clear Body", "White Smoke", "Full Metal Body") : d = {k: v for k, v in d.items() if v > 0}
+    if ability(u) == "Contrary": d = {k: -v for k, v in d.items()}
     drop = any(v < 0 for v in d.values())
     for k, v in d.items():
         if k in ("atk", "def", "spa", "spd", "spe"): u.b[k] = max(-6, min(6, u.b.get(k, 0) + v))
     if drop and foe:
-        if u.mon.ability == "Defiant": u.b["atk"] = min(6, u.b.get("atk", 0) + 2)
-        if u.mon.ability == "Competitive": u.b["spa"] = min(6, u.b.get("spa", 0) + 2)
+        if ability(u) == "Defiant": u.b["atk"] = min(6, u.b.get("atk", 0) + 2)
+        if ability(u) == "Competitive": u.b["spa"] = min(6, u.b.get("spa", 0) + 2)
     if drop and tid(u.mon.item or "") == "whiteherb":
         for k in list(u.b):
             if u.b[k] < 0: u.b[k] = 0
@@ -117,14 +130,10 @@ def _seed(S, u):
     q = SEEDS.get(tid(u.mon.item or ""))
     if q and q[0] == S.ter: u.b[q[1]] = min(6, u.b.get(q[1], 0) + 1); spend(u)
 
-@lru_cache(maxsize=None)
-def base_ability(m):
-    """ability before Mega Evolving: Salamence still brings Intimidate"""
-    ab = species(m.sp["from"])["abilities"]; return next((a for a in ab if a == "Intimidate" or a in WEATHER), ab[0])
-
 def enter(S, side, slot, u):
     """switch-in effects"""
-    S.act[side][slot] = u; u.entered, u.prot, u.last, u.b, u.lock, u.taunt = True, False, None, {}, 0, 0; _seed(S, u); on_field(S, side, slot, u, u.mon.ability if u.evo or not u.mon.mega else base_ability(u.mon))
+    S.act[side][slot] = u; u.entered, u.prot, u.last, u.b, u.lock, u.taunt, u.perish = True, False, None, {}, 0, 0, 0; _seed(S, u); on_field(S, side, slot, u, ability(u))
+    if S.busy: settle(u)
 
 def on_field(S, side, slot, u, a):
     """abilities that trigger on entry or on Mega Evolution"""
@@ -133,8 +142,8 @@ def on_field(S, side, slot, u, a):
     if a == "Intimidate":
         for f in S.act[1 - side]:
             if f and f.hp > 0:
-                if f.mon.ability in NO_INTIM: continue
-                if f.mon.ability == "Guard Dog": boost(f, {"atk": 1})
+                if ability(f) in NO_INTIM: continue
+                if ability(f) == "Guard Dog": boost(f, {"atk": 1})
                 else: boost(f, {"atk": -1}, True)
     if a == "Hospitality":
         al = S.act[side][1 - slot]
@@ -154,13 +163,15 @@ def best_in(S, side):
 def _pivot(S, side, slot):
     i = best_in(S, side)
     if i is None: return
-    u = S.act[side][slot]; n = S.bench[side].pop(i); S.bench[side].append(u); u.b = {}; enter(S, side, slot, n)
+    u = S.act[side][slot]; n = S.bench[side].pop(i); S.bench[side].append(u); u.b, u.perish = {}, 0; enter(S, side, slot, n)
 
 def resolve(S, A, rng=None, book=False, hold=()):
     """play one turn. A[side][slot] = action or None. Without rng: expected values (a move of 70%+ accuracy hits, and the risk
     is charged to the returned penalty). book=True only keeps the books (boosts, field, statuses) for a turn that really happened.
     hold: slots (side, slot) that did not Mega Evolve although they could."""
-    S = S.copy(); pen = 0.; who = {}
+    S = S.copy(); pen = 0.; who = {}; S.busy = True
+    for x in S.act:
+        for u in x: settle(u)
     for sd in (0, 1):
         for sl in (0, 1):
             u, a = S.act[sd][sl], A[sd][sl]
@@ -169,10 +180,10 @@ def resolve(S, A, rng=None, book=False, hold=()):
     for (sd, sl), (u, a) in sorted(who.items(), key=lambda q: -spd(S, q[1][0], q[0][0])):
         if a[0] == "switch":
             i = next((i for i, n in enumerate(S.bench[sd]) if n.name == a[1] and n.hp > 0), None)
-            if i is not None: n = S.bench[sd].pop(i); S.bench[sd].append(u); u.b = {}; enter(S, sd, sl, n)
+            if i is not None: n = S.bench[sd].pop(i); S.bench[sd].append(u); u.b, u.perish = {}, 0; enter(S, sd, sl, n)
     for (sd, sl), (u, a) in who.items():
-        if a[0] == "move" and u.mon.mega and not u.evo and (sd, sl) not in hold:
-            u.evo = True
+        if a[0] == "move" and u.full and (sd, sl) not in hold:
+            u.mon, u.full, u.evo = u.full, None, True
             if u.mon.ability != base_ability(u.mon): on_field(S, sd, sl, u, u.mon.ability)
     todo = {k: v for k, v in who.items() if v[1][0] == "move"}; prot, redir, hh, flinch = set(), {}, set(), set(); wide, quick = set(), set(); moved = set()
     protected_now = set()
@@ -193,12 +204,17 @@ def resolve(S, A, rng=None, book=False, hold=()):
             if mv == "helpinghand": hh.add((sd, 1 - sl)); continue
             if mv == "wideguard": wide.add(sd); continue
             if mv == "quickguard": quick.add(sd); continue
-            if mv == "tailwind": S.tw[sd] = max(S.tw[sd], 4); continue
+            if mv == "tailwind": S.tw[sd] = S.tw[sd] or 4; continue      # it fails while it is still blowing
             if mv == "trickroom": S.tr = 0 if S.tr else 5; continue
             if mv in WX: S.wx, S.wxt = WX[mv], 5
-            if mv in ("reflect", "lightscreen"): S.scr[sd]["ref" if mv == "reflect" else "ls"] = 5; continue
+            if mv in ("reflect", "lightscreen"): S.scr[sd].setdefault("ref" if mv == "reflect" else "ls", 5); continue
             if mv == "auroraveil":
-                if S.wx == "Snow": S.scr[sd]["veil"] = 5
+                if S.wx == "Snow": S.scr[sd].setdefault("veil", 5)
+                continue
+            if mv == "perishsong":
+                for x in S.act:
+                    for q in x:
+                        if q and q.hp > 0 and not q.perish and q.mon.ability != "Soundproof": q.perish = 4      # it faints at the end of the third turn after this one
                 continue
             if mv.endswith("terrain") and mv[:-7].capitalize() in ("Grassy", "Psychic", "Electric", "Misty"): set_terrain(S, mv[:-7].capitalize()); continue
         t = m["target"]
@@ -258,8 +274,8 @@ def resolve(S, A, rng=None, book=False, hold=()):
             if d.hp <= .001 and not book: d.hp = 0.
             elif d.hp <= .5 and it == "sitrusberry": d.hp += .25; spend(d)
             if "contact" in m["flags"] and u.mon.ability != "Magic Guard": u.hp -= (1 / 8 if d.mon.ability in ("Rough Skin", "Iron Barbs") else 0) + (1 / 6 if it == "rockyhelmet" else 0)
-            if mv == "fakeout" and d.mon.ability not in ("Inner Focus",): flinch.add((tsd, tsl))
-            if mv == "knockoff" and d.mon.item and not d.mon.mega: spend(d)
+            if mv == "fakeout" and d.mon.ability != "Inner Focus" and it != "covertcloak": flinch.add((tsd, tsl))
+            if mv == "knockoff" and d.mon.item and not d.mon.mega and not d.full: spend(d)
             if mv in ("icywind", "electroweb", "bulldoze", "rocktomb", "lowsweep", "mudshot") and d.hp > 0: boost(d, {"spe": -1}, foe)
             if mv in ("snarl", "strugglebug") and d.hp > 0: boost(d, {"spa": -1}, foe)
             if mv == "nuzzle" and not d.st and _can("par", m, d): d.st = "par"
@@ -279,6 +295,9 @@ def resolve(S, A, rng=None, book=False, hold=()):
             if not u or u.hp <= 0: continue
             if (sd, sl) in who and who[(sd, sl)][0] is u: u.entered = False
             u.prot = (sd, sl) in protected_now; u.lock = max(0, u.lock - 1); u.taunt = max(0, u.taunt - 1); a = u.mon.ability
+            if u.perish:
+                u.perish -= 1
+                if not u.perish and not book: u.hp = 0.; continue
             if a == "Magic Guard": continue
             if tid(u.mon.item or "") == "leftovers": u.hp += 1 / 16
             if S.ter == "Grassy" and grounded(u.mon): u.hp += 1 / 16
@@ -290,6 +309,8 @@ def resolve(S, A, rng=None, book=False, hold=()):
     S.tw = [max(0, x - 1) for x in S.tw]; S.tr = max(0, S.tr - 1); S.wxt = max(0, S.wxt - 1); S.tert = max(0, S.tert - 1); S.scr = [{k: v - 1 for k, v in x.items() if v > 1} for x in S.scr]
     if not S.wxt: S.wx = None
     if not S.tert: S.ter = None
+    for u in [u for x in S.act + S.bench for u in x if u and u.full]: u.mon, u.full = u.full, None
+    S.busy = False
     return S, pen
 
 def _can(st, m, d):
@@ -305,14 +326,15 @@ def threat(S, a, sa, d):
     if tid(a.mon.item or "").startswith("choice") and a.last and tid(a.last) in ms: ms = (tid(a.last),)
     return max((hit(S, a, sa, d, mv, is_spread(S, a, MOVES[mv])) * MOVES[mv]["acc"] / 100 * (.5 if MOVES[mv]["recharge"] else 1) for mv in ms), default=0.)
 
-W = dict(ko=.5, pos=.45, slow=.55, sup=.05, tw=.05)
+W = dict(ko=.5, pos=.45, slow=.55, sup=.05, tw=.05, hold=.03, slack=.12, deep=.5, top2=5, rep2=5)
+PERISH = {1: .35, 2: .7, 3: .9}            # part of a Pokemon's worth left with this many turns to live: it can still leave, for a price
 def evaluate(S):
     """+ is good for side 0"""
     n0, n1 = S.left(0), S.left(1)
     if not n0 or not n1: return 0. if n0 == n1 else (6. if n0 else -6.)
     v = 0.; mat = lambda h: 0. if h <= 0 else W["ko"] + (1 - W["ko"]) * h
     for sd, sg in ((0, 1), (1, -1)):
-        v += sg * (sum(mat(u.hp) - (.25 if u.st == "slp" else .1 if u.st in ("brn", "par", "tox") else 0) for u in S.act[sd] + S.bench[sd] if u and u.hp > 0) + S.hidden[sd])
+        v += sg * (sum(mat(u.hp) * ((.05 if u.perish == 1 else .5) if u.perish < 3 and trapped(S, sd, u) else PERISH[u.perish]) if u.perish else mat(u.hp) - (.25 if u.st == "slp" else .1 if u.st in ("brn", "par", "tox") else 0) for u in S.act[sd] + S.bench[sd] if u and u.hp > 0) + S.hidden[sd])
         for i in alive(S, sd):
             u = S.act[sd][i]
             if u.st == "slp": continue
@@ -324,6 +346,12 @@ def evaluate(S):
     return v
 
 # ---------------------------------------------------------------- actions
+def trapped(S, sd, u):
+    """Shadow Tag and the like: it cannot switch out"""
+    t = u.mon.sp["types"]
+    if "Ghost" in t or tid(u.mon.item or "") == "shedshell": return False
+    return any(ability(f) == "Shadow Tag" and ability(u) != "Shadow Tag" or ability(f) == "Arena Trap" and grounded(u.mon) or ability(f) == "Magnet Pull" and "Steel" in t for f in S.act[1 - sd] if f and f.hp > 0)
+
 def legal(S, sd, sl, switches=True):
     u = S.act[sd][sl]
     if not u or u.hp <= 0: return [None]
@@ -331,11 +359,11 @@ def legal(S, sd, sl, switches=True):
     if (tid(u.mon.item or "").startswith("choice") or u.lock) and u.last in ms: ms = (u.last,)
     for x in ms:
         mv = tid(x); m = MOVES[mv]
-        if mv in FIRST and not u.entered or u.taunt and m["cat"] == "Status" or mv in NEVER: continue
+        if mv in FIRST and not u.entered or u.taunt and m["cat"] == "Status" or mv in NEVER or mv == "tailwind" and S.tw[sd] and len(ms) > 1: continue
         if m["target"] in ("normal", "any", "adjacentFoe") and not is_spread(S, u, m): out += [("move", x, j) for j in foes]
         elif m["target"] == "adjacentAlly": out += [("move", x, 2)] if al and al.hp > 0 else []
         else: out.append(("move", x, None))
-    if switches: out += [("switch", n.name, None) for n in S.bench[sd] if n.hp > 0]
+    if switches and not trapped(S, sd, u): out += [("switch", n.name, None) for n in S.bench[sd] if n.hp > 0]
     return out or [("move", ms[0], foes[0] if foes else None)]
 
 def quick(S, sd, rng):
@@ -405,17 +433,58 @@ def playout(mine, his, rng, turns=14):
     return .5 if a == b else float(a > b)
 
 # ---------------------------------------------------------------- our decision
-def decide(S, dist, top=10, keep=26, switch_cost=.12):
-    """dist = [ {action: p}, {action: p} ] for their two slots. Returns [(value, (action, action))] best first."""
+def decide(S, dist, top=10, keep=26, switch_cost=.12, mega=True, model=None):
+    """dist = [ {action: p}, {action: p} ] for their two slots. Returns [(value, (action, action), slot)] best first;
+    slot: which of ours Mega Evolves (None: neither, also when it could but should not). mega=False: we already did.
+    model(S, their actions) -> dist of the turn after: with it, the best choices are also judged by our next turn."""
     d = [sorted(x.items(), key=lambda q: -q[1])[:7] if x else [(None, 1.)] for x in dist]
     joint = sorted(((p * q, (a, b)) for a, p in d[0] for b, q in d[1] if not (a and b and a[0] == b[0] == "switch" and a[1] == b[1])), key=lambda q: -q[0])[:top]
     Z = sum(p for p, _ in joint); joint = [(p / Z, a) for p, a in joint]
     ours = [(a, b) for a, b in product(legal(S, 0, 0), legal(S, 0, 1)) if not (a and b and a[0] == b[0] == "switch" and a[1] == b[1])]
-    cost = lambda o: switch_cost * sum(1 for a in o if a and a[0] == "switch") + .02 * sum(1 for a in o if a and a[0] == "move" and tid(a[1]) in PROTECT)
-    def val(o, js):
-        t = z = 0.
-        for p, h in js: s, pen = resolve(S, [o, h]); t += p * (evaluate(s) - pen); z += p
-        return t / z - cost(o)
+    able = [sl for sl in alive(S, 0) if mega and S.act[0][sl].mon.mega and not S.act[0][sl].evo] if not any(u and u.evo for u in S.act[0] + S.bench[0]) else []
+    ready = lambda o: [sl for sl in able if o[sl] and o[sl][0] == "move"]
+    guard = lambda a: bool(a) and a[0] == "move" and tid(a[1]) in PROTECT
+    cost = lambda o, m: switch_cost * sum(1 for a in o if a and a[0] == "switch") + .02 * sum(1 for a in o if guard(a)) + (W["hold"] if m is None and ready(o) else 0)
+    last = S.left(0) == 1
+    def val(o, js, m, slack=(1.,)):
+        t = z = 0.; hold = {(0, sl) for sl in (0, 1) if sl != m}
+        for k in slack:
+            T = S.copy(); T.slack = k
+            for p, h in js:
+                s, pen = resolve(T, [o, h], hold=hold); v = evaluate(s)
+                if last and any(map(guard, o)) and abs(v) < 6:          # our last Pokemon: Protect only moves the problem one turn, so look at that turn too
+                    v = max(sum(q * (evaluate(a) - b) for q, g in js for a, b in [resolve(s, [n, g])]) for n in product(legal(s, 0, 0), legal(s, 0, 1)) if not any(map(guard, n))) if any(not any(map(guard, n)) for n in product(legal(s, 0, 0), legal(s, 0, 1))) else v
+                t += p * (v - pen); z += p
+        return t / z - cost(o, m)
+    first = lambda o: next(iter(ready(o)), None); ours = [(o, first(o)) for o in ours]
     if len(ours) > keep:                                        # screen on the likeliest replies first
-        ours = [o for _, o in sorted(((val(o, joint[:3]), o) for o in ours), key=lambda q: -q[0])[:keep]]
-    return sorted(((val(o, joint), o) for o in ours), key=lambda q: -q[0])
+        ours = [(o, m) for _, o, m in sorted(((val(o, joint[:3], m), o, m) for o, m in ours), key=lambda q: -q[0])[:keep]]
+    near = (1 - W["slack"], 1 + W["slack"]) if W["slack"] else (1.,)      # a Speed gap under about 12% says little about who moves first
+    res = sorted(((val(o, joint, m, near), o, m) for o, m in ours), key=lambda q: -q[0])
+    for _, o, m in res[:10]: res += [(val(o, joint, k, near), o, k) for k in (*ready(o), None) if ready(o) and k != m]      # the other one, or stay as it is
+    res.sort(key=lambda q: -q[0])
+    if model is None or not W["deep"] or len(res) < 2: return res
+    return look(S, res, joint, model, cost, mega)
+
+def look(S, res, joint, model, cost, mega):
+    """second turn: for our best choices, play their likeliest replies, and then our best answer to what they would probably do next"""
+    js = joint[:W["rep2"]]; z = sum(p for p, _ in js); out = []
+    for v, o, m in res[:W["top2"]]:
+        t = 0.; hold = {(0, sl) for sl in (0, 1) if sl != m}
+        for p, h in js:
+            s, pen = resolve(S, [o, h], hold=hold); refill(s); t += p / z * (_next(s, h, model, mega and m is None) - pen)
+        out.append(((1 - W["deep"]) * v + W["deep"] * (t - cost(o, m)), o, m))
+    out.sort(key=lambda q: -q[0]); low = out[-1][0] - res[W["top2"]][0] if len(res) > W["top2"] else 0.
+    return out + [(v + min(0., low), o, m) for v, o, m in res[W["top2"]:]]
+
+def _next(S, h, model, mega):
+    if not S.left(0) or not S.left(1) or not alive(S, 0) or not alive(S, 1): return evaluate(S)
+    d = [sorted(x.items(), key=lambda q: -q[1])[:4] if x else [(None, 1.)] for x in model(S, h)]
+    js = sorted(((p * q, (a, b)) for a, p in d[0] for b, q in d[1] if not (a and b and a[0] == b[0] == "switch" and a[1] == b[1])), key=lambda q: -q[0])[:4]; z = sum(p for p, _ in js)
+    def val(o, js, z):
+        m = next((sl for sl in (0, 1) if mega and o[sl] and o[sl][0] == "move" and S.act[0][sl].mon.mega and not S.act[0][sl].evo), None); hold = {(0, sl) for sl in (0, 1) if sl != m}; t = 0.
+        for p, g in js: s, pen = resolve(S, [o, g], hold=hold); t += p / z * (evaluate(s) - pen)
+        return t - .12 * sum(1 for a in o if a and a[0] == "switch")
+    ours = [(a, b) for a, b in product(legal(S, 0, 0), legal(S, 0, 1)) if not (a and b and a[0] == b[0] == "switch" and a[1] == b[1]) and not (a and b and a[0] == b[0] == "switch")]
+    best = sorted(ours, key=lambda o: -val(o, js[:1], js[0][0]))[:6]
+    return max(val(o, js, z) for o in best)
